@@ -9,11 +9,14 @@ Panduan kreatif & UX opsional (selalu tunduk pada arahan prompt user).
 
 ## 1. Struktur Layer User-Friendly
 - Kelompokkan tiap adegan kartu dalam **`nullobj` (parent group)** agar kartu, header, foto, border, dan lirik bergerak serempak tanpa *drift*.
-- **Slot Foto (bebas geser/zoom oleh user):**
-  - Gunakan **2–3 layer terpisah**, bukan `fillType="media"` yang mengunci *Fill/Fit/Stretch*:
+- **Slot Foto (terdeteksi di `Use Template` sekaligus bebas geser/zoom di editor):**
+  - Gunakan **2–3 layer terpisah**:
     1. `"[FRAME] Mask Foto 01"` — shape `.roundrect` / `.circle` di bawah.
-    2. `"GANTI FOTO 01"` — layer foto di atas dengan `"clipping_mask": true` (memakai gambar placeholder PNG atau `fillType="media"`).
+    2. `"GANTI FOTO 01"` — layer foto di atas dengan `"clipping_mask": true` (`fillType="media"` memakai gambar placeholder PNG/JPG).
     3. `"[BORDER] Frame Foto 01"` — border tipis opsional di atas agar sudut frame selalu tajam.
+- **Mode Template Siap Ganti (`--as-template`):**
+  - Bila user ingin file `.absproj` otomatis masuk ke tab **`Templates → Use Template`** (bukan `Projects`), bungkus dengan `pack_absproj.py ... --as-template` (menghapus `"format": "absentmotion-package"` dari `manifest.json`).
+  - Karena `Use Template` menampilkan **semua** layer `fillType="media"` (kecuali `<audio>`), **buat elemen dekorasi statis** (background, tekstur dot-grid/grain, ornamen, ikon) dengan **shape / `<gradient>` / `<path-stroke>` / blur orbs native** agar hanya slot foto user yang muncul di daftar **`Media slots`**.
 - Beri nama **teks lirik** yang mudah dicari (mis. `"LIRIK 01"`, `"LIRIK 02"`, `"JUDUL LAGU"`).
 
 ## 2. Aturan Visual Teruji (`calibration_profile.json`)

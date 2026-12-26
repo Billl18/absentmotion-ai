@@ -8,8 +8,10 @@ Matches AbsentMotion shared/kotlin/app/absentmotion/export/Exporter.kt:
   - manifest.json ({"format": "absentmotion-package", "version": 1, ...})
 
 Usage:
-  Pack XML + media files:
+  Pack XML + media files (opens in Projects tab by default):
     python3 scripts/pack_absproj.py output/template.xml --out output/template.absproj --media-dir scratch/media
+  Pack XML + media files as an auto-import Template (opens in Templates -> Use Template):
+    python3 scripts/pack_absproj.py output/template.xml --out output/template.absproj --media-dir scratch/media --as-template
   Swap photo/audio inside an existing .absproj without opening the editor:
     python3 scripts/pack_absproj.py --swap template.absproj --replace 1=new_photo.jpg --out output/custom.absproj
 """
@@ -44,7 +46,7 @@ def rewrite_uris(xml_text, mapping):
     return out
 
 
-def pack(xml_path, out_path, media_dir=None):
+def pack(xml_path, out_path, media_dir=None, as_template=False):
     xml_text = Path(xml_path).read_text(encoding="utf-8")
     root = ET.fromstring(xml_text)
     title = root.get("title", Path(xml_path).stem)
@@ -77,13 +79,17 @@ def pack(xml_path, out_path, media_dir=None):
 
     portable_xml = rewrite_uris(xml_text, mapping)
     manifest = {
-        "format": "absentmotion-package",
         "version": 1,
         "title": title,
         "project": "project.xml",
         "media": media_records,
         "fonts": [],
     }
+    # Verified in AbsentMotion Importer.kt & ImporterTest.kt:
+    #   "format": "absentmotion-package" -> imports into Projects tab
+    #   omitting "format"                  -> auto-imports into Templates tab (Use Template)
+    if not as_template:
+        manifest = {"format": "absentmotion-package", **manifest}
 
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -92,10 +98,11 @@ def pack(xml_path, out_path, media_dir=None):
         for entry, raw in files_to_pack:
             zf.writestr(entry, raw)
         zf.writestr("manifest.json", json.dumps(manifest, indent=1).encode("utf-8"))
-    print(f"ABSPROJ_OK: {out} ({len(files_to_pack)}/{len(uris)} media packed, {out.stat().st_size} bytes)")
+    mode = "template" if as_template else "project"
+    print(f"ABSPROJ_OK: {out} (mode={mode}, {len(files_to_pack)}/{len(uris)} media packed, {out.stat().st_size} bytes)")
 
 
-def swap(absproj_in, out_path, replacements):
+def swap(absproj_in, out_path, replacements, as_template=False):
     rep_map = {}
     for item in replacements:
         key, fpath = item.split("=", 1)
@@ -133,13 +140,16 @@ def swap(absproj_in, out_path, replacements):
             entries[new_entry] = src_file.read_bytes()
         replaced += 1
 
+    if as_template:
+        manifest.pop("format", None)
     entries[manifest.get("project", "project.xml")] = xml_text.encode("utf-8")
     entries["manifest.json"] = json.dumps(manifest, indent=1).encode("utf-8")
 
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zout:
         for name, data in entries.items():
             zout.writestr(name, data)
-    print(f"SWAP_OK: {out} ({replaced} media replaced, {out.stat().st_size} bytes)")
+    mode = "template" if "format" not in manifest or manifest.get("format") != "absentmotion-package" else "project"
+    print(f"SWAP_OK: {out} (mode={mode}, {replaced} media replaced, {out.stat().st_size} bytes)")
 
 
 def main():
@@ -148,13 +158,14 @@ def main():
     ap.add_argument("--swap", default=None, help="Existing .absproj to replace media inside")
     ap.add_argument("--replace", action="append", default=[], help="index_or_filename=path/to/new_file")
     ap.add_argument("--media-dir", default=None)
+    ap.add_argument("--as-template", action="store_true", help="Omit format='absentmotion-package' so AbsentMotion auto-imports into Templates -> Use Template")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     if args.swap:
-        swap(args.swap, args.out, args.replace)
+        swap(args.swap, args.out, args.replace, as_template=args.as_template)
     elif args.input:
-        pack(args.input, args.out, args.media_dir)
+        pack(args.input, args.out, args.media_dir, as_template=args.as_template)
     else:
         ap.error("Provide <input.xml> or --swap <input.absproj>")
 

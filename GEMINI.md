@@ -24,10 +24,16 @@ Repository ini adalah **Mesin Pembuat Template Motion Graphics `.xml` & `.abspro
      python3 scripts/render_qa_sheet.py output/template.xml scratch/qa_sheet.png
      ```
    - **Buka & periksa `scratch/qa_sheet.png` secara visual:** cek posisi teks, overlap, margin aman, kontras, slot foto (`clippingMask`), dan alur timing. Bila ada yang kurang, revisi `scratch/scene.json` lalu ulangi build + QA sheet sampai rapi.
-   - *(Opsional bila butuh paket siap pakai berisi foto placeholder/audio untuk AbsentMotion)*:
-     ```bash
-     python3 scripts/pack_absproj.py output/template.xml --out output/template.absproj --media-dir scratch/media
-     ```
+   - *(Opsional bila butuh paket siap pakai berisi media/audio untuk AbsentMotion)*:
+     - **Masuk tab `Projects` (buka timeline editor):**
+       ```bash
+       python3 scripts/pack_absproj.py output/template.xml --out output/template.absproj --media-dir scratch/media
+       ```
+     - **Masuk tab `Templates → Use Template` (user tinggal ganti media tanpa masuk editor — teruji langsung di AbsentMotion):**
+       ```bash
+       python3 scripts/pack_absproj.py output/template.xml --out output/template.absproj --media-dir scratch/media --as-template
+       ```
+       *(Flag `--as-template` menghapus `"format": "absentmotion-package"` dari `manifest.json` sesuai perilaku `Importer.kt` / `ImporterTest.kt`. Catatan: file `.absproj` memang berformat ZIP tanpa kompresi — bila browser/download mengubah ekstensinya menjadi `.zip`, cukup rename kembali ke `.absproj` tanpa di-extract.)*
 
 ## 2. Konvensi Kalibrasi Utama (`calibration_profile.json`)
 - `am_builder.py` otomatis mengonversi satuan agar AI tidak salah hitung:
@@ -36,7 +42,10 @@ Repository ini adalah **Mesin Pembuat Template Motion Graphics `.xml` & `.abspro
   - Warna boleh ditulis `#RRGGBB` atau `#AARRGGBB` → builder selalu menormalkan ke `#AARRGGBB` huruf besar (alpha di depan).
   - Keyframe `t` otomatis dipetakan ke `[0.0..1.0]` per window layer (`start_ms`..`end_ms`). Gunakan `exit_ms` agar layer bertumpuk dengan `start_ms` berbeda tetap keluar serempak.
 - Pakai **`<gradient>` linear/radial native + orb `gaussianblur`** (hindari `fourcolorgradient` jika targetnya mencakup Alight Motion asli, karena memunculkan artefak sudut hitam di AM 5.x).
-- **Slot Foto User-Friendly:** gunakan **2 layer terpisah** — shape mask di bawah + layer foto (`media`) dengan **`"clipping_mask": true`** di atas (bukan `fillType="media"` yang mengunci crop ke *Fill/Fit/Stretch*).
+- **Slot Foto User-Friendly:** gunakan **2 layer terpisah** — shape mask di bawah + layer foto (`fillType="media"`) dengan **`"clipping_mask": true`** di atas. Slot ini tetap terbaca oleh layar `Use Template` sekaligus memudahkan user menggeser/zoom foto bila nanti membuka timeline editor.
+- **Aturan Seleksi Slot di `Templates → Use Template` (`--as-template`):**
+  - Layar `Use Template` AbsentMotion (`TemplateEditor.slotsOf`) otomatis menampilkan **semua** layer yang memakai `fillType="media"` (dikelompokkan per file/URI; layer `<audio>` tidak ikut jadi slot).
+  - AbsentMotion bawaan belum memiliki atribut khusus untuk mengunci 1 layer gambar `fillType="media"`. Karena itu, **saat targetnya `--as-template`**, buat latar dekorasi, tekstur (dot-grid/grain/vignette), bingkai, ornamen, dan ikon statis memakai **shape / `<gradient>` / `<path-stroke>` / blur orbs native** — sisakan file PNG/media `fillType="media"` **hanya untuk slot yang memang boleh diganti user**. (Satu URI foto yang dipakai di beberapa layer otomatis digabung menjadi **1 slot**.)
 
 ## 3. Swap Media di Paket `.absproj` Tanpa Membuka Editor
 ```bash
