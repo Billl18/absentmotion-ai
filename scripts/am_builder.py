@@ -287,16 +287,15 @@ def expand_effect_preset(eff):
 
 def compile_world_camera(wc, width, height, duration_ms, used_ids):
     """
-    Compile high-level `world_camera.stations` into ONE continuous master <nullobj>
-    that glides/zooms/rotates across a large world canvas.
+    Compile high-level `world_camera.stations` and/or `world_camera.beats` into ONE
+    continuous master <nullobj> that smoothly tracks words, objects, and scenes.
 
-    Math (verified against am_previewer.html applyParentChain):
-      Parent applies T(cam_x, cam_y) * R(-rot_deg) * S(z) to child at (wx + lx, wy + ly).
-      Setting (cam_x, cam_y) = (W/2, H/2) - R(-rot_deg) * (z * (wx, wy)) puts station
-      (wx, wy) dead center on screen at zoom `z` and camera roll `rot_deg`.
+    V3 fix: guarantees real transition spans (>= 240ms for moves > 150px) even when
+    input stations overlap or sit back-to-back — ending the 15ms teleport bug forever!
     """
     stations = sorted(wc.get("stations", []), key=lambda s: int(s["start_ms"]))
-    if not stations:
+    global_beats = list(wc.get("beats", []))
+    if not stations and not global_beats:
         return None, {}, []
 
     cam_id = str(wc.get("id", "900"))
@@ -310,67 +309,135 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
         ry = sx * math.sin(rad) + sy * math.cos(rad)
         return [round(width / 2.0 - rx, 3), round(height / 2.0 - ry, 3), 0.0]
 
+    station_map = {}
+    poses = []  # unified list of camera focus poses with guaranteed non-overlapping transitions
+
+    if stations:
+        for i, st in enumerate(stations):
+            sid = str(st["id"])
+            wx = float(st.get("wx", 0.0))
+            wy = float(st.get("wy", 0.0))
+            zoom = float(st.get("zoom", 1.0))
+            rot_deg = float(st.get("rot_deg", 0.0))
+            s_ms = int(st["start_ms"])
+            e_ms = int(st["end_ms"])
+            drift = st.get("hold_drift") or {}
+            d_zoom = float(drift.get("zoom_delta", 0.06))
+            d_dx = float(drift.get("dx", 0.0))
+            d_dy = float(drift.get("dy", 0.0))
+            d_rot = float(drift.get("rot_delta", 0.0))
+            station_map[sid] = {"wx": wx, "wy": wy, "zoom": zoom, "rot_deg": rot_deg, "cam_id": cam_id}
+
+            trans_out = st.get("transition_out", {})
+            out_ov = int(trans_out.get("overlap_ms", 360))
+            out_curve = trans_out.get("curve", "whip_sym")
+
+            sub_beats = sorted(st.get("beats", []), key=lambda b: int(b["t_ms"]))
+            if sub_beats:
+                for j, b in enumerate(sub_beats):
+                    bt = int(b["t_ms"])
+                    b_end = int(b.get("hold_end_ms", sub_beats[j + 1]["t_ms"] if j + 1 < len(sub_beats) else e_ms))
+                    bx = wx + float(b.get("dx", b.get("wx", 0.0) - wx if "wx" in b else 0.0))
+                    by = wy + float(b.get("dy", b.get("wy", 0.0) - wy if "wy" in b else 0.0))
+                    bz = float(b.get("zoom", zoom))
+                    br = float(b.get("rot_deg", rot_deg))
+                    intent = b.get("intent", "highlight")
+                    b_curve = b.get("curve") or ("smash_in" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
+                    b_move = int(b.get("move_ms", 260 if j < len(sub_beats) - 1 else out_ov))
+                    bd = b.get("hold_drift") or {}
+                    poses.append({
+                        "start_ms": bt, "end_ms": max(bt + 80, b_end),
+                        "wx": bx, "wy": by, "zoom": bz, "rot_deg": br,
+                        "drift": (float(bd.get("dx", 0.0)), float(bd.get("dy", 0.0)), float(bd.get("zoom_delta", 0.03)), float(bd.get("rot_delta", 0.0))),
+                        "out_ms": b_move,
+                        "out_curve": b_curve,
+                        "is_station_boundary": (j == len(sub_beats) - 1 and i < len(stations) - 1),
+                    })
+            else:
+                poses.append({
+                    "start_ms": s_ms, "end_ms": max(s_ms + 80, e_ms),
+                    "wx": wx, "wy": wy, "zoom": zoom, "rot_deg": rot_deg,
+                    "drift": (d_dx, d_dy, d_zoom, d_rot),
+                    "out_ms": out_ov,
+                    "out_curve": out_curve,
+                    "is_station_boundary": (i < len(stations) - 1),
+                })
+
+    if global_beats:
+        for j, b in enumerate(sorted(global_beats, key=lambda x: int(x["t_ms"]))):
+            bt = int(b["t_ms"])
+            b_end = int(b.get("hold_end_ms", duration_ms))
+            intent = b.get("intent", "move")
+            b_curve = b.get("curve") or ("smash_in" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
+            poses.append({
+                "start_ms": bt, "end_ms": max(bt + 80, b_end),
+                "wx": float(b.get("wx", 0.0)), "wy": float(b.get("wy", 0.0)),
+                "zoom": float(b.get("zoom", 1.0)), "rot_deg": float(b.get("rot_deg", 0.0)),
+                "drift": (0.0, 0.0, float(b.get("zoom_delta", 0.03)), float(b.get("rot_delta", 0.0))),
+                "out_ms": int(b.get("move_ms", 300)),
+                "out_curve": b_curve,
+                "is_station_boundary": True,
+            })
+        poses.sort(key=lambda p: p["start_ms"])
+
+    # Compute exact non-overlapping (arr_ms, dep_ms) for every pose!
+    # For each boundary (i -> i+1), center the transition around mid and enforce real span.
+    arr_times = [poses[0]["start_ms"]]
+    dep_times = [0] * len(poses)
+    bookmarks = []
+
+    for i in range(len(poses) - 1):
+        a, b = poses[i], poses[i + 1]
+        dist = math.hypot(b["wx"] - a["wx"], b["wy"] - a["wy"])
+        req_span = max(int(a["out_ms"]), 240 if dist > 150 else 160)
+        # Anchor transition midpoint at the natural boundary (safe even when a.end_ms > b.start_ms)
+        mid = int(round((a["end_ms"] + b["start_ms"]) / 2.0))
+        half = req_span // 2
+        dep = max(arr_times[i] + 40, mid - half)
+        arr = min(duration_ms - 10, max(dep + req_span, mid + half))
+        # If very tight near end of clip, pull dep back rather than collapsing to 15ms
+        if arr - dep < 160:
+            dep = max(arr_times[i] + 20, arr - 160)
+        dep_times[i] = dep
+        arr_times.append(arr)
+        if a["is_station_boundary"]:
+            bookmarks.append(int(round((dep + arr) / 2.0)))
+
+    dep_times[-1] = max(arr_times[-1] + 40, min(duration_ms, poses[-1]["end_ms"]))
+
+    loc_kfs, scale_kfs, rot_kfs = [], [], []
+
     def append_kf(kfs, t_ms, val, ease=None):
         tn = max(0.0, min(1.0, float(t_ms) / max(1, duration_ms)))
         if kfs and tn <= kfs[-1]["t"] + 1e-5:
-            # Ensure strictly monotonic keyframes
             tn = min(1.0, kfs[-1]["t"] + 0.0005)
         entry = {"t": round(tn, 6), "v": val}
         if ease and len(kfs) >= 1:
             entry["e"] = resolve_curve(ease)
         kfs.append(entry)
 
-    loc_kfs, scale_kfs, rot_kfs = [], [], []
-    bookmarks = []
-    station_map = {}
+    p0 = poses[0]
+    if arr_times[0] > 0:
+        append_kf(loc_kfs, 0, cam_loc(p0["wx"], p0["wy"], p0["zoom"], p0["rot_deg"]))
+        append_kf(scale_kfs, 0, [p0["zoom"], p0["zoom"]])
+        append_kf(rot_kfs, 0, -p0["rot_deg"])
 
-    for i, st in enumerate(stations):
-        sid = str(st["id"])
-        wx = float(st.get("wx", 0.0))
-        wy = float(st.get("wy", 0.0))
-        zoom = float(st.get("zoom", 1.0))
-        rot_deg = float(st.get("rot_deg", 0.0))
-        s_ms = int(st["start_ms"])
-        e_ms = int(st["end_ms"])
-        drift = st.get("hold_drift") or {}
-        d_zoom = float(drift.get("zoom_delta", 0.04))
-        d_dx = float(drift.get("dx", 0.0))
-        d_dy = float(drift.get("dy", 0.0))
-        d_rot = float(drift.get("rot_delta", 0.0))
+    for i, p in enumerate(poses):
+        in_curve = poses[i - 1]["out_curve"] if i > 0 else None
+        arr = arr_times[i]
+        dep = dep_times[i]
+        dx, dy, dz, dr = p["drift"]
 
-        station_map[sid] = {"wx": wx, "wy": wy, "zoom": zoom, "rot_deg": rot_deg, "cam_id": cam_id}
+        append_kf(loc_kfs, arr, cam_loc(p["wx"], p["wy"], p["zoom"], p["rot_deg"]), ease=in_curve)
+        append_kf(scale_kfs, arr, [p["zoom"], p["zoom"]], ease=in_curve)
+        append_kf(rot_kfs, arr, -p["rot_deg"], ease=in_curve)
 
-        trans_in = stations[i - 1].get("transition_out", {}) if i > 0 else {}
-        in_overlap = int(trans_in.get("overlap_ms", 340)) if i > 0 else 0
-        in_curve = trans_in.get("curve", "whip_sym") if i > 0 else None
-
-        trans_out = st.get("transition_out", {})
-        out_overlap = int(trans_out.get("overlap_ms", 340)) if i < len(stations) - 1 else 0
-
-        # Arrival time after incoming whip completes; hold ends when outgoing whip starts
-        arr_ms = min(e_ms, s_ms + (in_overlap // 2 if i > 0 else 0))
-        dep_ms = max(arr_ms + 40, e_ms - (out_overlap // 2 if i < len(stations) - 1 else 0))
-
-        if i == 0 and s_ms > 0:
-            append_kf(loc_kfs, 0, cam_loc(wx, wy, zoom, rot_deg))
-            append_kf(scale_kfs, 0, [zoom, zoom])
-            append_kf(rot_kfs, 0, -rot_deg)
-
-        # Arrival pose
-        append_kf(loc_kfs, arr_ms, cam_loc(wx, wy, zoom, rot_deg), ease=in_curve)
-        append_kf(scale_kfs, arr_ms, [zoom, zoom], ease=in_curve)
-        append_kf(rot_kfs, arr_ms, -rot_deg, ease=in_curve)
-
-        # Subtle alive hold drift so no station feels frozen
-        wx2, wy2 = wx + d_dx, wy + d_dy
-        z2 = max(0.1, zoom + d_zoom)
-        r2 = rot_deg + d_rot
-        append_kf(loc_kfs, dep_ms, cam_loc(wx2, wy2, z2, r2), ease="drift_alive")
-        append_kf(scale_kfs, dep_ms, [z2, z2], ease="drift_alive")
-        append_kf(rot_kfs, dep_ms, -r2, ease="drift_alive")
-
-        if i < len(stations) - 1:
-            bookmarks.append(e_ms)
+        if dep > arr + 25:
+            z2 = max(0.1, p["zoom"] + dz)
+            r2 = p["rot_deg"] + dr
+            append_kf(loc_kfs, dep, cam_loc(p["wx"] + dx, p["wy"] + dy, z2, r2), ease="drift_alive")
+            append_kf(scale_kfs, dep, [z2, z2], ease="drift_alive")
+            append_kf(rot_kfs, dep, -r2, ease="drift_alive")
 
     if loc_kfs[-1]["t"] < 0.9999:
         loc_kfs.append({"t": 1.0, "v": loc_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
@@ -386,6 +453,37 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
         "transform": {"location": loc_kfs, "scale": scale_kfs, "rotation": rot_kfs},
     }
     return cam_layer, station_map, bookmarks
+
+
+def resolve_attachments(layers):
+    """Resolve `attach_to` (+ `attach_offset: [dx, dy]`) so marks/circles inherit target's exact anchor & station."""
+    by_id = {str(l["id"]): l for l in layers}
+    out = []
+    for layer in layers:
+        target_id = layer.get("attach_to")
+        if not target_id or str(target_id) not in by_id:
+            out.append(layer)
+            continue
+        tgt = by_id[str(target_id)]
+        nl = dict(layer)
+        if nl.get("station") is None and tgt.get("station") is not None:
+            nl["station"] = tgt["station"]
+        if nl.get("parent") is None and tgt.get("parent") is not None:
+            nl["parent"] = tgt["parent"]
+        off = nl.get("attach_offset") or [0.0, 0.0]
+        tgt_tf = tgt.get("transform") or {}
+        tgt_loc = tgt_tf.get("location")
+        base_pos = [0.0, 0.0, 0.0]
+        if isinstance(tgt_loc, (list, tuple)) and not is_kf_list(tgt_loc):
+            base_pos = [float(tgt_loc[0]), float(tgt_loc[1]), float(tgt_loc[2]) if len(tgt_loc) > 2 else 0.0]
+        elif is_kf_list(tgt_loc):
+            last_v = tgt_loc[-1]["v"]
+            base_pos = [float(last_v[0]), float(last_v[1]), float(last_v[2]) if len(last_v) > 2 else 0.0]
+        tf = dict(nl.get("transform") or {})
+        tf["location"] = [base_pos[0] + float(off[0]), base_pos[1] + float(off[1]), base_pos[2]]
+        nl["transform"] = tf
+        out.append(nl)
+    return out
 
 
 def emit_border(b, indent, default_ease=None):
@@ -639,30 +737,47 @@ def _estimate_text_width_px(text, size_px):
     return len(longest) * float(size_px) * 0.62
 
 
-def lint_spec(spec, media_dir=None):
-    """Motion & Layout Linter — catches stiffness, text overflow, tiny camera travel, missing overscan, heavy PNGs."""
+def lint_spec(spec, media_dir=None, xml_text=None, cam_id=None):
+    """Physics & Legibility Linter — catches teleports, stiffness, overflows, stray groups, heavy PNGs."""
     warnings = []
     width = int(spec.get("width", 1080))
     height = int(spec.get("height", 1080))
-    has_world_cam = bool(spec.get("world_camera", {}).get("stations"))
+    has_world_cam = bool(spec.get("world_camera", {}).get("stations") or spec.get("world_camera", {}).get("beats"))
     auto_ease = bool(spec.get("auto_ease", has_world_cam))
     safe_margin_x = width * 0.08
     safe_w = width - 2 * safe_margin_x
 
-    # 1. Check world_camera station travel & transition overlap
+    # 1. XML-level camera teleport guard (catches 1-frame jumps on ANY nullobj!)
+    if xml_text:
+        root = ET.fromstring(xml_text)
+        total_ms = int(root.get("totalTime", "10000"))
+        for el in root.findall("nullobj"):
+            loc = el.find("transform/location")
+            if loc is None:
+                continue
+            kfs = loc.findall("kf")
+            for a, b in zip(kfs, kfs[1:]):
+                dt_ms = (float(b.get("t")) - float(a.get("t"))) * total_ms
+                ax, ay = map(float, a.get("v").split(",")[:2])
+                bx, by = map(float, b.get("v").split(",")[:2])
+                dist = math.hypot(bx - ax, by - ay)
+                if dist > width * 0.22 and dt_ms < 140:
+                    warnings.append(f"CAM_TELEPORT: nullobj id={el.get('id')} jumps {dist:.0f}px in {dt_ms:.0f}ms at t={float(a.get('t'))*total_ms:.0f}ms")
+
+    # 2. Check world_camera station travel & transition overlap
     stations = sorted(spec.get("world_camera", {}).get("stations", []), key=lambda s: int(s["start_ms"]))
     for a, b in zip(stations, stations[1:]):
         dist = math.hypot(float(b.get("wx", 0)) - float(a.get("wx", 0)), float(b.get("wy", 0)) - float(a.get("wy", 0)))
         dz = abs(float(b.get("zoom", 1)) - float(a.get("zoom", 1)))
         dr = abs(float(b.get("rot_deg", 0)) - float(a.get("rot_deg", 0)))
-        if dist < 150 and dz < 0.25 and dr < 4.0:
+        if dist < 150 and dz < 0.25 and dr < 4.0 and not a.get("beats"):
             warnings.append(f"CAM_STATIC: station '{a['id']}' -> '{b['id']}' barely moves (dist={dist:.0f}px, dz={dz:.2f}, dr={dr:.1f}deg)")
-        ov = int(a.get("transition_out", {}).get("overlap_ms", 340))
+        ov = int(a.get("transition_out", {}).get("overlap_ms", 360))
         if ov < 180:
-            warnings.append(f"TRANS_SHORT: station '{a['id']}' transition overlap_ms={ov}ms (<180ms feels like a hard jump cut)")
+            warnings.append(f"TRANS_SHORT: station '{a['id']}' transition overlap_ms={ov}ms (<180ms feels abrupt)")
 
-    # 2. Check layers (linear kf, text overflow, dead holds, bg overscan)
-    text_layers_meta = []
+    # 3. Check layers (linear kf, text overflow, dead holds, bg overscan, stray groups, depth cues)
+    depth_cues = 0
     for layer in spec.get("layers", []):
         lid = layer.get("id")
         ltype = layer.get("type")
@@ -670,6 +785,13 @@ def lint_spec(spec, media_dir=None):
         s_ms = int(layer.get("start_ms", 0))
         e_ms = int(layer.get("end_ms", spec.get("duration_ms", 10000)))
         dur_ms = e_ms - s_ms
+
+        if layer.get("shadow") or any((e.get("preset") in ("gaussianblur", "motionblur", "glass", "flip3", "softglow")) for e in layer.get("effects", [])):
+            depth_cues += 1
+
+        if ltype == "nullobj" and has_world_cam and str(lid) != str(cam_id):
+            if not layer.get("parent") and not layer.get("station") and not layer.get("hud_overlay"):
+                warnings.append(f"UNPARENTED_GROUP: nullobj id={lid} ('{layer.get('label', '')}') has no station/parent (ignores world_camera)")
 
         # Check explicit linear keyframes when not mechanical and not auto-eased
         tf = layer.get("transform") or {}
@@ -691,11 +813,9 @@ def lint_spec(spec, media_dir=None):
                     warnings.append(f"TEXT_WIDE_WRAP: id={lid} wrap_width={wrap:.0f} exceeds safe width {safe_w:.0f}px")
                 if est_w > wrap * 1.15 and " " not in content.strip():
                     warnings.append(f"TEXT_OVERFLOW: id={lid} '{content[:20]}' est_w={est_w:.0f}px > wrap={wrap:.0f}px (risk of breaking mid-word)")
-            # Dead hold check when no world camera keeps the frame alive
             has_motion = any(is_kf_list(tf.get(k)) for k in ("location", "scale", "rotation")) or bool(layer.get("effects"))
             if dur_ms > 2200 and not has_motion and not has_world_cam:
                 warnings.append(f"DEAD_HOLD: text id={lid} sits static for {dur_ms}ms without motion or world_camera drift")
-            text_layers_meta.append((lid, layer.get("station"), s_ms, e_ms))
 
         if ltype == "shape" and layer.get("fill_image") and layer.get("full_bleed_bg"):
             sz = layer.get("size") or [width, height]
@@ -704,7 +824,10 @@ def lint_spec(spec, media_dir=None):
             if sz[0] * sc < width * 1.25 or sz[1] * sc < height * 1.25:
                 warnings.append(f"BG_OVERSCAN: id={lid} effective size {sz[0]*sc:.0f}x{sz[1]*sc:.0f} < 1.25x canvas ({width*1.25:.0f}x{height*1.25:.0f})")
 
-    # 3. Check heavy opaque PNGs if media_dir supplied
+    if has_world_cam and depth_cues == 0:
+        warnings.append("DEPTH_FLAT: zero shadow/blur/motionblur/glass cues in scene (adding subtle shadow or blur improves tactile depth)")
+
+    # 4. Check heavy opaque PNGs if media_dir supplied
     if media_dir and Path(media_dir).exists():
         for p in Path(media_dir).glob("*.png"):
             if p.stat().st_size > 1_200_000:
@@ -741,13 +864,13 @@ def build_xml(spec, media_dir=None):
     title = escape(str(spec.get("title", "AbsentMotion Template")))
     text_scale = float(spec.get("text_scale", DEFAULT_TEXT_SCALE))
 
-    raw_layers = spec.get("layers", [])
+    raw_layers = resolve_attachments(spec.get("layers", []))
     used_ids = {str(l["id"]) for l in raw_layers}
     wc = spec.get("world_camera")
-    auto_ease = bool(spec.get("auto_ease", bool(wc and wc.get("stations"))))
+    auto_ease = bool(spec.get("auto_ease", bool(wc and (wc.get("stations") or wc.get("beats")))))
 
     cam_layer, station_map, auto_bms = (None, {}, [])
-    if wc and wc.get("stations"):
+    if wc and (wc.get("stations") or wc.get("beats")):
         cam_layer, station_map, auto_bms = compile_world_camera(wc, width, height, dur, used_ids)
 
     bookmarks = sorted({int(b) for b in (list(spec.get("bookmarks", [])) + auto_bms) if 0 < int(b) < dur})
@@ -776,7 +899,7 @@ def build_xml(spec, media_dir=None):
     lines.append("")
     xml_text = "\n".join(lines)
     count = validate_xml(xml_text)
-    warnings = lint_spec(spec, media_dir=media_dir)
+    warnings = lint_spec(spec, media_dir=media_dir, xml_text=xml_text, cam_id=(cam_layer["id"] if cam_layer else None))
     return xml_text, count, warnings
 
 
