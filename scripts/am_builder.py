@@ -33,9 +33,9 @@ DEFAULT_TEXT_SCALE = 2.3
 
 # Verified across 9 real motion-graphics references (optical-flow burst velocity profiles):
 CURVE_PRESETS = {
-    "snap_out": "cubicBezier 0.16 1.0 0.30 1.0",        # Crisp launch, long silky settle (text/elements/reveals)
-    "whip_sym": "cubicBezier 0.76 0.0 0.14 1.0",        # Deep AE speed-graph bell: smooth launch + long coast to rest
-    "whip_silk": "cubicBezier 0.72 0.0 0.12 1.0",       # Extra-silky landing for camera highlights/glides
+    "snap_out": "cubicBezier 0.22 1.0 0.36 1.0",        # Crisp launch, silky settle (text/elements/reveals)
+    "whip_sym": "cubicBezier 0.42 0.0 0.58 1.0",        # True Easy-Ease bell (peak 7.2%/frame — smooth, zero cliff!)
+    "whip_silk": "cubicBezier 0.33 0.0 0.20 1.0",       # Natural AE push + long butter glide (peak 10.7%/frame)
     "smash_in": "cubicBezier 0.70 0.0 0.92 0.25",       # Accelerates INTO a hard cut/portal flash only (do not land on rest!)
     "drift_alive": "cubicBezier 0.37 0.0 0.63 1.0",     # Gentle breathing creep during holds
     "overshoot_soft": "cubicBezier 0.34 1.45 0.64 1.0", # Subtle elastic pop
