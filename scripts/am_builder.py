@@ -1,16 +1,28 @@
 #!/usr/bin/env python3
 """
-AbsentMotion / Alight Motion XML Builder (JSON spec -> calibrated <scene> XML).
+AbsentMotion / Alight Motion XML Builder V2 (JSON spec -> calibrated <scene> XML).
+
 Auto-applies verified rules from calibration_profile.json:
   - shape.size in JSON = FULL px [w, h] -> emitted as HALF-SIZE [w/2, h/2]
   - text.size_px in JSON = visual px -> emitted as size_px / 2.3 (1080px base)
   - colors normalized to #AARRGGBB uppercase (alpha-first)
   - booleans emitted as "true"/"false"
-  - validates unique IDs, time bounds, colors, and strictly increasing keyframes [0..1]
+
+V2 Motion-Graphics Upgrades:
+  - Curve presets: snap_out, whip_sym, smash_in, drift_alive, overshoot_soft
+  - Optional auto_ease (default: True on V2 specs using world_camera or auto_ease=true)
+  - Named pivots ("top_left", "bottom_center", etc.) auto-resolved from layer size
+  - world_camera compiler: ONE continuous master <nullobj> gliding/zooming/tilting
+    across stations on a large canvas with overlap transitions & breathing drift
+  - Auto-adds <bookmark> at every station transition for transition-strip QA
+  - Motion & Layout Linter (linear kf, text overflow/overlap via PIL, overscan,
+    dead holds, tiny camera travel, heavy opaque PNGs); pass --strict to fail on warnings
 """
 import argparse
 import json
+import math
 import re
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -18,6 +30,27 @@ from xml.sax.saxutils import escape
 HERE = Path(__file__).resolve().parent
 PROFILE_PATH = HERE.parent / "calibration_profile.json"
 DEFAULT_TEXT_SCALE = 2.3
+
+# Verified across 9 real motion-graphics references (optical-flow burst velocity profiles):
+CURVE_PRESETS = {
+    "snap_out": "cubicBezier 0.08 0.92 0.18 1.0",       # Fast launch, silky settle (text/elements)
+    "whip_sym": "cubicBezier 0.82 0.0 0.18 1.0",        # Symmetrical S-whip (world camera glides)
+    "smash_in": "cubicBezier 0.70 0.0 0.92 0.25",       # Anticipation accelerating into drop/portal
+    "drift_alive": "cubicBezier 0.37 0.0 0.63 1.0",     # Gentle breathing creep during holds
+    "overshoot_soft": "cubicBezier 0.34 1.45 0.64 1.0", # Subtle elastic pop
+}
+
+PIVOT_MAP = {
+    "center": (0.0, 0.0),
+    "top_left": (-0.5, -0.5),
+    "top_center": (0.0, -0.5),
+    "top_right": (0.5, -0.5),
+    "left_center": (-0.5, 0.0),
+    "right_center": (0.5, 0.0),
+    "bottom_left": (-0.5, 0.5),
+    "bottom_center": (0.0, 0.5),
+    "bottom_right": (0.5, 0.5),
+}
 
 
 def f(x):
@@ -39,13 +72,34 @@ def fmt_color(c):
     return "#" + s.upper()
 
 
+def resolve_curve(val):
+    if not val:
+        return None
+    s = str(val).strip()
+    return CURVE_PRESETS.get(s, s)
+
+
+def resolve_pivot(pivot, size=None):
+    if pivot is None:
+        return None
+    if isinstance(pivot, str):
+        key = pivot.strip().lower()
+        if key not in PIVOT_MAP:
+            raise ValueError(f"Unknown pivot preset: {pivot!r} (allowed: {sorted(PIVOT_MAP)})")
+        if not size:
+            return [0.0, 0.0]
+        fx, fy = PIVOT_MAP[key]
+        return [fx * float(size[0]), fy * float(size[1])]
+    return list(pivot)
+
+
 def is_kf_list(val):
     return isinstance(val, list) and len(val) > 0 and isinstance(val[0], dict) and "t" in val[0] and "v" in val[0]
 
 
-def emit_kfs(kfs, indent, ptype=None):
+def emit_kfs(kfs, indent, ptype=None, default_ease=None):
     lines = []
-    for k in kfs:
+    for idx, k in enumerate(kfs):
         t = f(k["t"])
         v = k["v"]
         if isinstance(v, str) and v.startswith("#"):
@@ -58,33 +112,37 @@ def emit_kfs(kfs, indent, ptype=None):
             vs = f(v)
         else:
             vs = str(v)
-        e = k.get("e")
+        e_raw = k.get("e")
+        if e_raw is None and idx > 0 and default_ease:
+            e_raw = default_ease
+        e = resolve_curve(e_raw)
         lines.append(f'{indent}<kf t="{t}" v="{vs}"' + (f' e="{escape(str(e))}"' if e else "") + " />")
     return "\n".join(lines)
 
 
-def emit_tchild(tag, val, indent):
+def emit_tchild(tag, val, indent, default_ease=None):
     if is_kf_list(val):
-        return f"{indent}<{tag}>\n{emit_kfs(val, indent + '  ')}\n{indent}</{tag}>"
+        return f"{indent}<{tag}>\n{emit_kfs(val, indent + '  ', default_ease=default_ease)}\n{indent}</{tag}>"
     if isinstance(val, (list, tuple)):
         return f'{indent}<{tag} value="{fmt_vec(val)}" />'
     return f'{indent}<{tag} value="{f(val)}" />'
 
 
-def emit_transform(tf, indent):
+def emit_transform(tf, indent, size=None, default_ease=None):
     if not tf:
         return ""
     lines = [f"{indent}<transform>"]
     for key in ("location", "scale", "rotation", "pivot", "opacity"):
         if key in tf and tf[key] is not None:
-            lines.append(emit_tchild(key, tf[key], indent + "  "))
+            val = resolve_pivot(tf[key], size) if key == "pivot" else tf[key]
+            lines.append(emit_tchild(key, val, indent + "  ", default_ease=default_ease))
     lines.append(f"{indent}</transform>")
     return "\n".join(lines)
 
 
-def emit_prop(name, ptype, val, indent):
+def emit_prop(name, ptype, val, indent, default_ease=None):
     if is_kf_list(val):
-        return f'{indent}<property name="{name}" type="{ptype}">\n{emit_kfs(val, indent + "  ", ptype)}\n{indent}</property>'
+        return f'{indent}<property name="{name}" type="{ptype}">\n{emit_kfs(val, indent + "  ", ptype, default_ease=default_ease)}\n{indent}</property>'
     if isinstance(val, str) and val.startswith("#"):
         vs = fmt_color(val)
     elif isinstance(val, bool):
@@ -227,17 +285,120 @@ def expand_effect_preset(eff):
     raise ValueError(f"Unknown effect preset: {preset!r} (or supply explicit 'id' and 'properties').")
 
 
-def emit_border(b, indent):
+def compile_world_camera(wc, width, height, duration_ms, used_ids):
+    """
+    Compile high-level `world_camera.stations` into ONE continuous master <nullobj>
+    that glides/zooms/rotates across a large world canvas.
+
+    Math (verified against am_previewer.html applyParentChain):
+      Parent applies T(cam_x, cam_y) * R(-rot_deg) * S(z) to child at (wx + lx, wy + ly).
+      Setting (cam_x, cam_y) = (W/2, H/2) - R(-rot_deg) * (z * (wx, wy)) puts station
+      (wx, wy) dead center on screen at zoom `z` and camera roll `rot_deg`.
+    """
+    stations = sorted(wc.get("stations", []), key=lambda s: int(s["start_ms"]))
+    if not stations:
+        return None, {}, []
+
+    cam_id = str(wc.get("id", "900"))
+    while cam_id in used_ids:
+        cam_id = str(int(cam_id) + 1)
+
+    def cam_loc(wx, wy, zoom, rot_deg):
+        rad = math.radians(-float(rot_deg))
+        sx, sy = float(wx) * float(zoom), float(wy) * float(zoom)
+        rx = sx * math.cos(rad) - sy * math.sin(rad)
+        ry = sx * math.sin(rad) + sy * math.cos(rad)
+        return [round(width / 2.0 - rx, 3), round(height / 2.0 - ry, 3), 0.0]
+
+    def append_kf(kfs, t_ms, val, ease=None):
+        tn = max(0.0, min(1.0, float(t_ms) / max(1, duration_ms)))
+        if kfs and tn <= kfs[-1]["t"] + 1e-5:
+            # Ensure strictly monotonic keyframes
+            tn = min(1.0, kfs[-1]["t"] + 0.0005)
+        entry = {"t": round(tn, 6), "v": val}
+        if ease and len(kfs) >= 1:
+            entry["e"] = resolve_curve(ease)
+        kfs.append(entry)
+
+    loc_kfs, scale_kfs, rot_kfs = [], [], []
+    bookmarks = []
+    station_map = {}
+
+    for i, st in enumerate(stations):
+        sid = str(st["id"])
+        wx = float(st.get("wx", 0.0))
+        wy = float(st.get("wy", 0.0))
+        zoom = float(st.get("zoom", 1.0))
+        rot_deg = float(st.get("rot_deg", 0.0))
+        s_ms = int(st["start_ms"])
+        e_ms = int(st["end_ms"])
+        drift = st.get("hold_drift") or {}
+        d_zoom = float(drift.get("zoom_delta", 0.04))
+        d_dx = float(drift.get("dx", 0.0))
+        d_dy = float(drift.get("dy", 0.0))
+        d_rot = float(drift.get("rot_delta", 0.0))
+
+        station_map[sid] = {"wx": wx, "wy": wy, "zoom": zoom, "rot_deg": rot_deg, "cam_id": cam_id}
+
+        trans_in = stations[i - 1].get("transition_out", {}) if i > 0 else {}
+        in_overlap = int(trans_in.get("overlap_ms", 340)) if i > 0 else 0
+        in_curve = trans_in.get("curve", "whip_sym") if i > 0 else None
+
+        trans_out = st.get("transition_out", {})
+        out_overlap = int(trans_out.get("overlap_ms", 340)) if i < len(stations) - 1 else 0
+
+        # Arrival time after incoming whip completes; hold ends when outgoing whip starts
+        arr_ms = min(e_ms, s_ms + (in_overlap // 2 if i > 0 else 0))
+        dep_ms = max(arr_ms + 40, e_ms - (out_overlap // 2 if i < len(stations) - 1 else 0))
+
+        if i == 0 and s_ms > 0:
+            append_kf(loc_kfs, 0, cam_loc(wx, wy, zoom, rot_deg))
+            append_kf(scale_kfs, 0, [zoom, zoom])
+            append_kf(rot_kfs, 0, -rot_deg)
+
+        # Arrival pose
+        append_kf(loc_kfs, arr_ms, cam_loc(wx, wy, zoom, rot_deg), ease=in_curve)
+        append_kf(scale_kfs, arr_ms, [zoom, zoom], ease=in_curve)
+        append_kf(rot_kfs, arr_ms, -rot_deg, ease=in_curve)
+
+        # Subtle alive hold drift so no station feels frozen
+        wx2, wy2 = wx + d_dx, wy + d_dy
+        z2 = max(0.1, zoom + d_zoom)
+        r2 = rot_deg + d_rot
+        append_kf(loc_kfs, dep_ms, cam_loc(wx2, wy2, z2, r2), ease="drift_alive")
+        append_kf(scale_kfs, dep_ms, [z2, z2], ease="drift_alive")
+        append_kf(rot_kfs, dep_ms, -r2, ease="drift_alive")
+
+        if i < len(stations) - 1:
+            bookmarks.append(e_ms)
+
+    if loc_kfs[-1]["t"] < 0.9999:
+        loc_kfs.append({"t": 1.0, "v": loc_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
+        scale_kfs.append({"t": 1.0, "v": scale_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
+        rot_kfs.append({"t": 1.0, "v": rot_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
+
+    cam_layer = {
+        "type": "nullobj",
+        "id": cam_id,
+        "label": wc.get("label", "[CAM] World Camera"),
+        "start_ms": 0,
+        "end_ms": duration_ms,
+        "transform": {"location": loc_kfs, "scale": scale_kfs, "rotation": rot_kfs},
+    }
+    return cam_layer, station_map, bookmarks
+
+
+def emit_border(b, indent, default_ease=None):
     direction = b.get("direction", "inside")
     col = b.get("color", "#FFFFFFFF")
     sz = b.get("size", 2.0)
     lines = [f'{indent}<border direction="{direction}" id="1">']
     if is_kf_list(col):
-        lines.append(f"{indent}  <color>\n{emit_kfs(col, indent + '    ')}\n{indent}  </color>")
+        lines.append(f"{indent}  <color>\n{emit_kfs(col, indent + '    ', default_ease=default_ease)}\n{indent}  </color>")
     else:
         lines.append(f'{indent}  <color value="{fmt_color(col)}" />')
     if is_kf_list(sz):
-        lines.append(f"{indent}  <size>\n{emit_kfs(sz, indent + '    ')}\n{indent}  </size>")
+        lines.append(f"{indent}  <size>\n{emit_kfs(sz, indent + '    ', default_ease=default_ease)}\n{indent}  </size>")
     else:
         lines.append(f'{indent}  <size value="{f(sz)}" />')
     lines.append(f"{indent}</border>")
@@ -265,27 +426,57 @@ def emit_path_stroke(ps, indent):
     ])
 
 
-def emit_layer(layer, default_end_ms, text_scale, indent="  "):
+def offset_location_for_station(tf, wx, wy):
+    if not tf:
+        return {"location": [wx, wy, 0.0]}
+    out = dict(tf)
+    loc = out.get("location")
+    if loc is None:
+        out["location"] = [wx, wy, 0.0]
+    elif is_kf_list(loc):
+        out["location"] = [
+            {**k, "v": [k["v"][0] + wx, k["v"][1] + wy] + (k["v"][2:] if len(k["v"]) > 2 else [0.0])}
+            for k in loc
+        ]
+    elif isinstance(loc, (list, tuple)):
+        out["location"] = [loc[0] + wx, loc[1] + wy] + (list(loc[2:]) if len(loc) > 2 else [0.0])
+    return out
+
+
+def emit_layer(layer, default_end_ms, text_scale, indent="  ", station_map=None, auto_ease=False):
     ltype = layer["type"]
     lid = str(layer["id"])
     label = escape(str(layer.get("label", f"{ltype}#{lid}")))
     s_ms = int(layer.get("start_ms", 0))
     e_ms = int(layer.get("end_ms", default_end_ms))
-    parent_attr = f' parent="{layer["parent"]}"' if layer.get("parent") is not None else ""
+    is_mech = bool(layer.get("mechanical", False))
+    def_ease = CURVE_PRESETS["snap_out"] if (auto_ease and not is_mech) else None
+
+    parent = layer.get("parent")
+    tf_in = layer.get("transform")
+    station_key = layer.get("station")
+    if station_key and station_map and str(station_key) in station_map:
+        st = station_map[str(station_key)]
+        if parent is None:
+            parent = st["cam_id"]
+        tf_in = offset_location_for_station(tf_in, st["wx"], st["wy"])
+
+    parent_attr = f' parent="{parent}"' if parent is not None else ""
     clip_attr = ' clippingMask="true"' if layer.get("clipping_mask") else ""
     blend_attr = f' blending="{layer["blending"]}"' if layer.get("blending") else ""
     hidden_attr = ' hidden="true"' if layer.get("hidden") else ""
+    size_ref = layer.get("size")
 
     if ltype == "nullobj":
         lines = [f'{indent}<nullobj id="{lid}" label="{label}" startTime="{s_ms}" endTime="{e_ms}"{parent_attr}{hidden_attr}>']
-        tf = emit_transform(layer.get("transform"), indent + "  ")
+        tf = emit_transform(tf_in, indent + "  ", size=size_ref, default_ease=def_ease)
         if tf:
             lines.append(tf)
         for eff in layer.get("effects", []):
             eid, la, props = expand_effect_preset(eff)
             lines.append(f'{indent}  <effect id="{eid}" locallyApplied="{"true" if la else "false"}">')
             for pn, pt, pv in props:
-                lines.append(emit_prop(pn, pt, pv, indent + "    "))
+                lines.append(emit_prop(pn, pt, pv, indent + "    ", default_ease=def_ease))
             lines.append(f"{indent}  </effect>")
         lines.append(f"{indent}</nullobj>")
         return "\n".join(lines)
@@ -293,12 +484,11 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
     if ltype == "audio":
         src = escape(str(layer["src"]))
         out_ms = int(layer.get("out_ms", e_ms - s_ms))
-        lines = [
+        return "\n".join([
             f'{indent}<audio id="{lid}" label="{label}" startTime="{s_ms}" endTime="{e_ms}" src="{src}" outTime="{out_ms}" mediaFillMode="fill">',
             f'{indent}  <gain value="{f(layer.get("gain", 1.0))}" />',
             f"{indent}</audio>",
-        ]
-        return "\n".join(lines)
+        ])
 
     if ltype == "embedScene":
         inner = layer["scene"]
@@ -308,12 +498,12 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
         ifps = inner.get("fps", 60)
         ibg = fmt_color(inner.get("bgcolor", "#00000000"))
         lines = [f'{indent}<embedScene id="{lid}" label="{label}" startTime="{s_ms}" endTime="{e_ms}"{parent_attr}{clip_attr}{hidden_attr}>']
-        tf = emit_transform(layer.get("transform"), indent + "  ")
+        tf = emit_transform(tf_in, indent + "  ", size=[iw, ih], default_ease=def_ease)
         if tf:
             lines.append(tf)
         lines.append(f'{indent}  <scene title="" width="{iw}" height="{ih}" exportWidth="{iw}" exportHeight="{ih}" bgcolor="{ibg}" totalTime="{idur}" fps="{ifps}" retime="off">')
         for child in inner.get("layers", []):
-            lines.append(emit_layer(child, idur, text_scale, indent + "    "))
+            lines.append(emit_layer(child, idur, text_scale, indent + "    ", station_map=None, auto_ease=auto_ease))
         lines.append(f"{indent}  </scene>")
         lines.append(f"{indent}</embedScene>")
         return "\n".join(lines)
@@ -329,7 +519,7 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
             f'{indent}<text id="{lid}" label="{label}" startTime="{s_ms}" endTime="{e_ms}" fillType="color" '
             f'size="{f(xml_size)}" font="{font}" wrapWidth="{wrap}" align="{align}"{parent_attr}{clip_attr}{blend_attr}{hidden_attr}>'
         ]
-        tf = emit_transform(layer.get("transform"), indent + "  ")
+        tf = emit_transform(tf_in, indent + "  ", default_ease=def_ease)
         if tf:
             lines.append(tf)
         lines.append(f'{indent}  <fillColor value="{fill}" />')
@@ -340,7 +530,7 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
             eid, la, props = expand_effect_preset(eff)
             lines.append(f'{indent}  <effect id="{eid}" locallyApplied="{"true" if la else "false"}">')
             for pn, pt, pv in props:
-                lines.append(emit_prop(pn, pt, pv, indent + "    "))
+                lines.append(emit_prop(pn, pt, pv, indent + "    ", default_ease=def_ease))
             lines.append(f"{indent}  </effect>")
         lines.append(f"{indent}</text>")
         return "\n".join(lines)
@@ -367,7 +557,7 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
             f'{indent}<shape id="{lid}" label="{label}" startTime="{s_ms}" endTime="{e_ms}" fillType="{ft}" '
             f'mediaFillMode="{mfm}" s="{shape}"{extra}{parent_attr}{clip_attr}{blend_attr}{hidden_attr}>'
         ]
-        tf = emit_transform(layer.get("transform"), indent + "  ")
+        tf = emit_transform(tf_in, indent + "  ", size=size_ref, default_ease=def_ease)
         if tf:
             lines.append(tf)
         if gradient:
@@ -381,7 +571,7 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
         elif ft == "color":
             lines.append(f'{indent}  <fillColor value="{fmt_color(fill)}" />')
         if layer.get("border"):
-            lines.append(emit_border(layer["border"], indent + "  "))
+            lines.append(emit_border(layer["border"], indent + "  ", default_ease=def_ease))
         if layer.get("shadow"):
             lines.append(emit_shadow(layer["shadow"], indent + "  "))
         if layer.get("path_stroke"):
@@ -390,17 +580,17 @@ def emit_layer(layer, default_end_ms, text_scale, indent="  "):
         # Full-px [w, h] in JSON -> HALF-SIZE [w/2, h/2] in XML (verified V1-V3)
         if "size" in layer:
             sw, sh = layer["size"]
-            lines.append(emit_prop("size", "vec2", [sw / 2.0, sh / 2.0], indent + "  "))
+            lines.append(emit_prop("size", "vec2", [sw / 2.0, sh / 2.0], indent + "  ", default_ease=def_ease))
         if "corner_radius" in layer:
-            lines.append(emit_prop("cornerRadius", "float", float(layer["corner_radius"]), indent + "  "))
+            lines.append(emit_prop("cornerRadius", "float", float(layer["corner_radius"]), indent + "  ", default_ease=def_ease))
         for pname, pspec in (layer.get("properties") or {}).items():
-            lines.append(emit_prop(pname, pspec["type"], pspec["value"], indent + "  "))
+            lines.append(emit_prop(pname, pspec["type"], pspec["value"], indent + "  ", default_ease=def_ease))
 
         for eff in layer.get("effects", []):
             eid, la, props = expand_effect_preset(eff)
             lines.append(f'{indent}  <effect id="{eid}" locallyApplied="{"true" if la else "false"}">')
             for pn, pt, pv in props:
-                lines.append(emit_prop(pn, pt, pv, indent + "    "))
+                lines.append(emit_prop(pn, pt, pv, indent + "    ", default_ease=def_ease))
             lines.append(f"{indent}  </effect>")
         lines.append(f"{indent}</shape>")
         return "\n".join(lines)
@@ -432,7 +622,104 @@ def validate_xml(xml_text):
     return len(ids)
 
 
-def build_xml(spec):
+def _estimate_text_width_px(text, size_px):
+    """Estimate single-line visual width in px (uses PIL default/arial when available)."""
+    longest = max((ln for ln in str(text).splitlines()), key=len, default="")
+    try:
+        from PIL import ImageFont
+        for cand in ("arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"):
+            try:
+                font = ImageFont.truetype(cand, int(max(8, size_px)))
+                bbox = font.getbbox(longest)
+                return float(bbox[2] - bbox[0])
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return len(longest) * float(size_px) * 0.62
+
+
+def lint_spec(spec, media_dir=None):
+    """Motion & Layout Linter — catches stiffness, text overflow, tiny camera travel, missing overscan, heavy PNGs."""
+    warnings = []
+    width = int(spec.get("width", 1080))
+    height = int(spec.get("height", 1080))
+    has_world_cam = bool(spec.get("world_camera", {}).get("stations"))
+    auto_ease = bool(spec.get("auto_ease", has_world_cam))
+    safe_margin_x = width * 0.08
+    safe_w = width - 2 * safe_margin_x
+
+    # 1. Check world_camera station travel & transition overlap
+    stations = sorted(spec.get("world_camera", {}).get("stations", []), key=lambda s: int(s["start_ms"]))
+    for a, b in zip(stations, stations[1:]):
+        dist = math.hypot(float(b.get("wx", 0)) - float(a.get("wx", 0)), float(b.get("wy", 0)) - float(a.get("wy", 0)))
+        dz = abs(float(b.get("zoom", 1)) - float(a.get("zoom", 1)))
+        dr = abs(float(b.get("rot_deg", 0)) - float(a.get("rot_deg", 0)))
+        if dist < 150 and dz < 0.25 and dr < 4.0:
+            warnings.append(f"CAM_STATIC: station '{a['id']}' -> '{b['id']}' barely moves (dist={dist:.0f}px, dz={dz:.2f}, dr={dr:.1f}deg)")
+        ov = int(a.get("transition_out", {}).get("overlap_ms", 340))
+        if ov < 180:
+            warnings.append(f"TRANS_SHORT: station '{a['id']}' transition overlap_ms={ov}ms (<180ms feels like a hard jump cut)")
+
+    # 2. Check layers (linear kf, text overflow, dead holds, bg overscan)
+    text_layers_meta = []
+    for layer in spec.get("layers", []):
+        lid = layer.get("id")
+        ltype = layer.get("type")
+        is_mech = bool(layer.get("mechanical", False))
+        s_ms = int(layer.get("start_ms", 0))
+        e_ms = int(layer.get("end_ms", spec.get("duration_ms", 10000)))
+        dur_ms = e_ms - s_ms
+
+        # Check explicit linear keyframes when not mechanical and not auto-eased
+        tf = layer.get("transform") or {}
+        if not is_mech:
+            for prop_name, val in tf.items():
+                if is_kf_list(val):
+                    for idx, k in enumerate(val):
+                        if idx > 0 and (k.get("e") == "linear" or (k.get("e") is None and not auto_ease)):
+                            warnings.append(f"LINEAR_KF: layer id={lid} transform.{prop_name} kf[{idx}] has linear easing")
+                            break
+
+        if ltype == "text":
+            content = str(layer.get("content", ""))
+            sz_px = float(layer.get("size_px", 36))
+            wrap = float(layer.get("wrap_width", 680))
+            est_w = _estimate_text_width_px(content, sz_px)
+            if not layer.get("intentional_bleed"):
+                if wrap > safe_w + 40:
+                    warnings.append(f"TEXT_WIDE_WRAP: id={lid} wrap_width={wrap:.0f} exceeds safe width {safe_w:.0f}px")
+                if est_w > wrap * 1.15 and " " not in content.strip():
+                    warnings.append(f"TEXT_OVERFLOW: id={lid} '{content[:20]}' est_w={est_w:.0f}px > wrap={wrap:.0f}px (risk of breaking mid-word)")
+            # Dead hold check when no world camera keeps the frame alive
+            has_motion = any(is_kf_list(tf.get(k)) for k in ("location", "scale", "rotation")) or bool(layer.get("effects"))
+            if dur_ms > 2200 and not has_motion and not has_world_cam:
+                warnings.append(f"DEAD_HOLD: text id={lid} sits static for {dur_ms}ms without motion or world_camera drift")
+            text_layers_meta.append((lid, layer.get("station"), s_ms, e_ms))
+
+        if ltype == "shape" and layer.get("fill_image") and layer.get("full_bleed_bg"):
+            sz = layer.get("size") or [width, height]
+            sc_raw = tf.get("scale", [1.0, 1.0])
+            sc = sc_raw[0] if isinstance(sc_raw, (list, tuple)) and not is_kf_list(sc_raw) else 1.0
+            if sz[0] * sc < width * 1.25 or sz[1] * sc < height * 1.25:
+                warnings.append(f"BG_OVERSCAN: id={lid} effective size {sz[0]*sc:.0f}x{sz[1]*sc:.0f} < 1.25x canvas ({width*1.25:.0f}x{height*1.25:.0f})")
+
+    # 3. Check heavy opaque PNGs if media_dir supplied
+    if media_dir and Path(media_dir).exists():
+        for p in Path(media_dir).glob("*.png"):
+            if p.stat().st_size > 1_200_000:
+                try:
+                    from PIL import Image
+                    im = Image.open(p)
+                    if im.mode == "RGB":
+                        warnings.append(f"HEAVY_PNG: {p.name} ({p.stat().st_size/1e6:.1f} MB, RGB no alpha) -> convert to JPG to cut size ~75%")
+                except Exception:
+                    pass
+
+    return warnings
+
+
+def build_xml(spec, media_dir=None):
     header = {
         "amver": "1028425",
         "ffver": "106",
@@ -452,8 +739,18 @@ def build_xml(spec):
     dur = int(spec.get("duration_ms", 10000))
     bgcolor = fmt_color(spec.get("bgcolor", "#FF12131F"))
     title = escape(str(spec.get("title", "AbsentMotion Template")))
-    # Keep text calibrated relative to 1080px canvas width
     text_scale = float(spec.get("text_scale", DEFAULT_TEXT_SCALE))
+
+    raw_layers = spec.get("layers", [])
+    used_ids = {str(l["id"]) for l in raw_layers}
+    wc = spec.get("world_camera")
+    auto_ease = bool(spec.get("auto_ease", bool(wc and wc.get("stations"))))
+
+    cam_layer, station_map, auto_bms = (None, {}, [])
+    if wc and wc.get("stations"):
+        cam_layer, station_map, auto_bms = compile_world_camera(wc, width, height, dur, used_ids)
+
+    bookmarks = sorted({int(b) for b in (list(spec.get("bookmarks", [])) + auto_bms) if 0 < int(b) < dur})
 
     lines = [
         "<?xml version='1.0' encoding='UTF-8' ?>",
@@ -469,29 +766,38 @@ def build_xml(spec):
             if k in m and m[k] is not None:
                 attrs.append(f'{k}="{escape(str(m[k]))}"')
         lines.append(f"  <media {' '.join(attrs)} />")
-    for bm in spec.get("bookmarks", []):
-        lines.append(f'  <bookmark t="{int(bm)}" />')
-    for layer in spec.get("layers", []):
-        lines.append(emit_layer(layer, dur, text_scale, "  "))
+    for bm in bookmarks:
+        lines.append(f'  <bookmark t="{bm}" />')
+    if cam_layer is not None:
+        lines.append(emit_layer(cam_layer, dur, text_scale, "  ", station_map=None, auto_ease=False))
+    for layer in raw_layers:
+        lines.append(emit_layer(layer, dur, text_scale, "  ", station_map=station_map, auto_ease=auto_ease))
     lines.append("</scene>")
     lines.append("")
     xml_text = "\n".join(lines)
     count = validate_xml(xml_text)
-    return xml_text, count
+    warnings = lint_spec(spec, media_dir=media_dir)
+    return xml_text, count, warnings
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("spec_json")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--media-dir", default=None, help="Optional media directory for heavy-PNG lint checks")
+    ap.add_argument("--strict", action="store_true", help="Exit non-zero if Motion & Layout Linter reports warnings")
     args = ap.parse_args()
 
     spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
-    xml_text, count = build_xml(spec)
+    xml_text, count, warnings = build_xml(spec, media_dir=args.media_dir)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(xml_text, encoding="utf-8")
-    print(f"BUILD_OK: {out} ({count} nodes, {len(xml_text)} bytes)")
+    print(f"BUILD_OK: {out} ({count} nodes, {len(xml_text)} bytes, lint_warnings={len(warnings)})")
+    for w in warnings:
+        print(f"  [LINT] {w}")
+    if args.strict and warnings:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

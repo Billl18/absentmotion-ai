@@ -14,16 +14,21 @@ Repository ini adalah **Mesin Pembuat Template Motion Graphics `.xml` & `.abspro
    ```
 2. Hindari perintah hapus destruktif (`rm -rf`). Simpan file kerja sementara di `scratch/` dan hasil akhir di `output/`.
 3. **Alur Kerja Standar (4 Langkah — AI Wajib "Melihat" QA Sheet!):**
-   - Tulis spesifikasi adegan ke `scratch/scene.json` (bukan menebak `.xml` mentah).
-   - Build `.xml` terkalibrasi + audit otomatis:
+   - *(Bila user mengirim lagu tanpa `audio_map` dari Stage 1)* ekstrak BPM/beat/onset cepat tanpa `librosa`:
      ```bash
-     python3 scripts/am_builder.py scratch/scene.json --out output/template.xml
+     python3 scripts/analyze_audio_lite.py scratch/lagu.mp3 --out scratch/audio_map.json
      ```
-   - Render contact sheet QA 4×3 lewat Chromium headless:
+   - Tulis spesifikasi adegan ke `scratch/scene.json` (bukan menebak `.xml` mentah). Gunakan blok **`world_camera.stations`** + `"station": "<id>"` + preset kurva (`snap_out`, `whip_sym`, `smash_in`, `drift_alive`, `overshoot_soft`) dan nama `pivot` (`top_left`, `bottom_center`, dll.) agar gerak kamera mulus melintasi kanvas besar tanpa *hard reset*.
+   - Build `.xml` terkalibrasi + **Motion & Layout Linter** otomatis:
      ```bash
-     python3 scripts/render_qa_sheet.py output/template.xml scratch/qa_sheet.png
+     python3 scripts/am_builder.py scratch/scene.json --out output/template.xml --media-dir scratch/media
      ```
-   - **Buka & periksa `scratch/qa_sheet.png` secara visual:** cek posisi teks, overlap, margin aman, kontras, slot foto (`clippingMask`), dan alur timing. Bila ada yang kurang, revisi `scratch/scene.json` lalu ulangi build + QA sheet sampai rapi.
+     *(Tambahkan `--strict` untuk memaksa nol warning linter: `LINEAR_KF`, `TEXT_OVERFLOW`, `TEXT_WIDE_WRAP`, `BG_OVERSCAN`, `CAM_STATIC`, `TRANS_SHORT`, `DEAD_HOLD`, `HEAVY_PNG`.)*
+   - Render contact sheet QA **beserta strip transisi rapat** (`5 frame × 70ms` per perpindahan stasiun) lewat Chromium headless:
+     ```bash
+     python3 scripts/render_qa_sheet.py output/template.xml scratch/qa_sheet.png --cols 4 --rows 4 --transitions scratch/qa_transitions.png --step-ms 70
+     ```
+   - **Buka & periksa `scratch/qa_sheet.png` DAN `scratch/qa_transitions.png` secara visual:** cek posisi teks, overlap, margin aman, kontras, tepi hitam saat kamera *pan/zoom-out*, kelancaran transisi, dan slot foto (`clippingMask`). Bila ada yang kurang, revisi `scratch/scene.json` lalu ulangi build + QA sampai rapi.
    - *(Opsional bila butuh paket siap pakai berisi media/audio untuk AbsentMotion)*:
      - **Masuk tab `Projects` (buka timeline editor):**
        ```bash
@@ -53,4 +58,5 @@ python3 scripts/pack_absproj.py --swap input.absproj --replace 1=foto_baru.jpg -
 ```
 
 ## 4. Skill Teknis Opsional (`Skill/`)
-- **`Skill/template_lirik_foto/SKILL.md`** — Panduan opsional desain template lirik + foto bergaya kartu *Liquid Glass*, pemisahan `effect.glass` vs `flip3`, penamaan layer user-friendly, dan checklist QA visual.
+- **`Skill/kinetic_director/SKILL.md`** — Panduan eksekusi Stage 2 berbasis `concept_spec.json`, `world_camera`, 4 kurva kecepatan resmi, aset *overscan*, `embedScene`, dan dual QA (`qa_sheet.png` + `qa_transitions.png`).
+- **`Skill/template_lirik_foto/SKILL.md`** — Panduan opsional desain template lirik + foto bergaya kartu *Liquid Glass*, pemisahan `effect.glass` vs `flip3`, penamaan layer user-friendly, dan mode `--as-template`.
