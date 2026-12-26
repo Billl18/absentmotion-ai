@@ -57,5 +57,6 @@ Hindari perintah hapus destruktif (`rm -rf`). Simpan file kerja di `scratch/` da
 - `pivot` di AbsentMotion asli menggeser origin draw sebesar `-pivot` (kompensasikan di `location`; `am_previewer.html` belum memvisualisasikan offset `pivot`).
 
 ## 3. Skill Teknis Opsional (`Skill/`)
+- **`Skill/lyric_video_music/SKILL.md`** — Khusus **Lyric Video Music** mengalir: `world_camera.spline_mode: "steadicam"` (C¹ Hermite kontinu tanpa berhenti `v=0`), `sustain_sway` untuk nada panjang, dan 1 latar dunia utuh.
 - **`Skill/kinetic_director/SKILL.md`** — Cara berpikir motion designer manusia (*feeling*, `camera_beats`, asset prompt workflow, dan loop iterasi `snapshot/compare/revert`).
 - **`Skill/template_lirik_foto/SKILL.md`** — Panduan opsional desain template lirik + foto bergaya kartu *Liquid Glass* & mode `--as-template`.

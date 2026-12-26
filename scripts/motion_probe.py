@@ -111,7 +111,7 @@ def _xml_camera_audit(xml_path: Path, times_ms=None):
             bx, by = map(float, b.get("v").split(",")[:2])
             dist = math.hypot(bx - ax, by - ay)
             speed_px_s = dist / max(1.0, dt_ms) * 1000.0
-            if dist > width * 0.22 and dt_ms < 140:
+            if dist > width * 0.22 and (dt_ms < 60 or speed_px_s > width * 8.0):
                 teleports.append({
                     "node_id": el.get("id"),
                     "label": el.get("label"),

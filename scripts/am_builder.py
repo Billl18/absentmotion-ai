@@ -447,12 +447,82 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
         scale_kfs.append({"t": 1.0, "v": scale_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
         rot_kfs.append({"t": 1.0, "v": rot_kfs[-1]["v"], "e": CURVE_PRESETS["drift_alive"]})
 
+    # Optional C1-continuous Steadicam Hermite spline baker (pure Python stdlib, zero numpy needed!)
+    # Eliminates piecewise v=0 hiccups at arrivals/departures and keeps sustained notes softly swaying.
+    spline_mode = str(wc.get("spline_mode", "piecewise")).strip().lower()
+    if spline_mode == "steadicam" and len(loc_kfs) >= 3:
+        sample_ms = max(50, int(wc.get("sample_ms", 100)))
+        n_samples = max(12, min(600, int(round(duration_ms / sample_ms)) + 1))
+        sample_ts = [duration_ms * i / (n_samples - 1) for i in range(n_samples)]
+        sustain_sway = bool(wc.get("sustain_sway", True))
+        sway_px = float(wc.get("sway_px", 10.0))
+        sway_rot = float(wc.get("sway_rot_deg", 0.55))
+
+        def _bake_hermite(kfs, is_vec):
+            ts = [float(k["t"]) * duration_ms for k in kfs]
+            vs = [list(map(float, k["v"])) if is_vec else [float(k["v"])] for k in kfs]
+            n, d = len(vs), len(vs[0])
+            hs = [max(1e-3, ts[i + 1] - ts[i]) for i in range(n - 1)]
+            ms = [[(vs[i + 1][c] - vs[i][c]) / hs[i] for c in range(d)] for i in range(n - 1)]
+            tan = [[0.0] * d for _ in range(n)]
+            for c in range(d):
+                tan[0][c] = ms[0][c] * 0.6
+                tan[-1][c] = ms[-1][c] * 0.3
+            for i in range(1, n - 1):
+                w1 = hs[i] / (hs[i - 1] + hs[i])
+                w2 = hs[i - 1] / (hs[i - 1] + hs[i])
+                dot = sum(ms[i - 1][c] * ms[i][c] for c in range(d))
+                n1 = math.sqrt(sum(ms[i - 1][c] ** 2 for c in range(d)))
+                n2 = math.sqrt(sum(ms[i][c] ** 2 for c in range(d)))
+                cos_a = dot / (n1 * n2 + 1e-9)
+                turn_scale = 0.25 + 0.75 * max(0.0, (cos_a + 1.0) * 0.5)
+                for c in range(d):
+                    tan[i][c] = (w1 * ms[i - 1][c] + w2 * ms[i][c]) * turn_scale
+
+            baked = []
+            idx = 0
+            for s_i, t in enumerate(sample_ts):
+                if t <= ts[0]:
+                    val = list(vs[0])
+                elif t >= ts[-1]:
+                    val = list(vs[-1])
+                else:
+                    while idx < n - 2 and t > ts[idx + 1]:
+                        idx += 1
+                    dt = hs[idx]
+                    u = (t - ts[idx]) / dt
+                    u2, u3 = u * u, u * u * u
+                    h00 = 2 * u3 - 3 * u2 + 1
+                    h10 = u3 - 2 * u2 + u
+                    h01 = -2 * u3 + 3 * u2
+                    h11 = u3 - u2
+                    val = [
+                        h00 * vs[idx][c] + h10 * dt * tan[idx][c] + h01 * vs[idx + 1][c] + h11 * dt * tan[idx + 1][c]
+                        for c in range(d)
+                    ]
+                entry = {"t": round(t / max(1, duration_ms), 6), "v": [round(x, 4) for x in val] if is_vec else round(val[0], 4)}
+                if s_i > 0:
+                    entry["e"] = "linear"
+                baked.append(entry)
+            return baked
+
+        loc_kfs = _bake_hermite(loc_kfs, True)
+        scale_kfs = _bake_hermite(scale_kfs, True)
+        rot_kfs = _bake_hermite(rot_kfs, False)
+        if sustain_sway:
+            for s_i, t in enumerate(sample_ts):
+                sec = t / 1000.0
+                loc_kfs[s_i]["v"][0] = round(loc_kfs[s_i]["v"][0] + math.sin(sec * 1.45) * sway_px, 4)
+                loc_kfs[s_i]["v"][1] = round(loc_kfs[s_i]["v"][1] + math.cos(sec * 1.05) * sway_px * 0.7, 4)
+                rot_kfs[s_i]["v"] = round(rot_kfs[s_i]["v"] + math.sin(sec * 0.95) * sway_rot, 4)
+
     cam_layer = {
         "type": "nullobj",
         "id": cam_id,
         "label": wc.get("label", "[CAM] World Camera"),
         "start_ms": 0,
         "end_ms": duration_ms,
+        "mechanical": (spline_mode == "steadicam"),
         "transform": {"location": loc_kfs, "scale": scale_kfs, "rotation": rot_kfs},
     }
     return cam_layer, station_map, bookmarks
@@ -764,8 +834,9 @@ def lint_spec(spec, media_dir=None, xml_text=None, cam_id=None):
                 ax, ay = map(float, a.get("v").split(",")[:2])
                 bx, by = map(float, b.get("v").split(",")[:2])
                 dist = math.hypot(bx - ax, by - ay)
-                if dist > width * 0.22 and dt_ms < 140:
-                    warnings.append(f"CAM_TELEPORT: nullobj id={el.get('id')} jumps {dist:.0f}px in {dt_ms:.0f}ms at t={float(a.get('t'))*total_ms:.0f}ms")
+                speed_px_s = dist / max(1.0, dt_ms) * 1000.0
+                if dist > width * 0.22 and (dt_ms < 60 or speed_px_s > width * 8.0):
+                    warnings.append(f"CAM_TELEPORT: nullobj id={el.get('id')} jumps {dist:.0f}px in {dt_ms:.0f}ms ({speed_px_s:.0f}px/s) at t={float(a.get('t'))*total_ms:.0f}ms")
                 ease = b.get("e") or ""
                 if dist > width * 0.25 and ease.startswith("cubicBezier 0.70 0.0 0.92 0.25"):
                     warnings.append(f"CAM_HARD_STOP: nullobj id={el.get('id')} moves {dist:.0f}px using ease-in smash_in into a stop at t={float(b.get('t'))*total_ms:.0f}ms (use whip_silk/whip_sym/snap_out to coast gently)")
