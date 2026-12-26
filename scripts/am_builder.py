@@ -33,9 +33,10 @@ DEFAULT_TEXT_SCALE = 2.3
 
 # Verified across 9 real motion-graphics references (optical-flow burst velocity profiles):
 CURVE_PRESETS = {
-    "snap_out": "cubicBezier 0.08 0.92 0.18 1.0",       # Fast launch, silky settle (text/elements)
-    "whip_sym": "cubicBezier 0.82 0.0 0.18 1.0",        # Symmetrical S-whip (world camera glides)
-    "smash_in": "cubicBezier 0.70 0.0 0.92 0.25",       # Anticipation accelerating into drop/portal
+    "snap_out": "cubicBezier 0.16 1.0 0.30 1.0",        # Crisp launch, long silky settle (text/elements/reveals)
+    "whip_sym": "cubicBezier 0.76 0.0 0.14 1.0",        # Deep AE speed-graph bell: smooth launch + long coast to rest
+    "whip_silk": "cubicBezier 0.72 0.0 0.12 1.0",       # Extra-silky landing for camera highlights/glides
+    "smash_in": "cubicBezier 0.70 0.0 0.92 0.25",       # Accelerates INTO a hard cut/portal flash only (do not land on rest!)
     "drift_alive": "cubicBezier 0.37 0.0 0.63 1.0",     # Gentle breathing creep during holds
     "overshoot_soft": "cubicBezier 0.34 1.45 0.64 1.0", # Subtle elastic pop
 }
@@ -342,13 +343,13 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
                     bz = float(b.get("zoom", zoom))
                     br = float(b.get("rot_deg", rot_deg))
                     intent = b.get("intent", "highlight")
-                    b_curve = b.get("curve") or ("smash_in" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
-                    b_move = int(b.get("move_ms", 260 if j < len(sub_beats) - 1 else out_ov))
+                    b_curve = b.get("curve") or ("whip_silk" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
+                    b_move = int(b.get("move_ms", 320 if j < len(sub_beats) - 1 else out_ov))
                     bd = b.get("hold_drift") or {}
                     poses.append({
                         "start_ms": bt, "end_ms": max(bt + 80, b_end),
                         "wx": bx, "wy": by, "zoom": bz, "rot_deg": br,
-                        "drift": (float(bd.get("dx", 0.0)), float(bd.get("dy", 0.0)), float(bd.get("zoom_delta", 0.03)), float(bd.get("rot_delta", 0.0))),
+                        "drift": (float(bd.get("dx", 0.0)), float(bd.get("dy", 0.0)), float(bd.get("zoom_delta", 0.04)), float(bd.get("rot_delta", 0.0))),
                         "out_ms": b_move,
                         "out_curve": b_curve,
                         "is_station_boundary": (j == len(sub_beats) - 1 and i < len(stations) - 1),
@@ -368,13 +369,13 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
             bt = int(b["t_ms"])
             b_end = int(b.get("hold_end_ms", duration_ms))
             intent = b.get("intent", "move")
-            b_curve = b.get("curve") or ("smash_in" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
+            b_curve = b.get("curve") or ("whip_silk" if intent == "highlight" else "snap_out" if intent == "reveal" else "whip_sym")
             poses.append({
                 "start_ms": bt, "end_ms": max(bt + 80, b_end),
                 "wx": float(b.get("wx", 0.0)), "wy": float(b.get("wy", 0.0)),
                 "zoom": float(b.get("zoom", 1.0)), "rot_deg": float(b.get("rot_deg", 0.0)),
-                "drift": (0.0, 0.0, float(b.get("zoom_delta", 0.03)), float(b.get("rot_delta", 0.0))),
-                "out_ms": int(b.get("move_ms", 300)),
+                "drift": (0.0, 0.0, float(b.get("zoom_delta", 0.04)), float(b.get("rot_delta", 0.0))),
+                "out_ms": int(b.get("move_ms", 340)),
                 "out_curve": b_curve,
                 "is_station_boundary": True,
             })
@@ -389,7 +390,9 @@ def compile_world_camera(wc, width, height, duration_ms, used_ids):
     for i in range(len(poses) - 1):
         a, b = poses[i], poses[i + 1]
         dist = math.hypot(b["wx"] - a["wx"], b["wy"] - a["wy"])
-        req_span = max(int(a["out_ms"]), 240 if dist > 150 else 160)
+        # Auto-scale move duration with distance so huge pans stay silky (<= ~3800 px/s) instead of strobing!
+        dist_span = min(680, int(round(dist / 3.8))) if dist > 150 else 220
+        req_span = max(int(a["out_ms"]), dist_span, 280 if dist > 150 else 220)
         # Anchor transition midpoint at the natural boundary (safe even when a.end_ms > b.start_ms)
         mid = int(round((a["end_ms"] + b["start_ms"]) / 2.0))
         half = req_span // 2
@@ -763,6 +766,11 @@ def lint_spec(spec, media_dir=None, xml_text=None, cam_id=None):
                 dist = math.hypot(bx - ax, by - ay)
                 if dist > width * 0.22 and dt_ms < 140:
                     warnings.append(f"CAM_TELEPORT: nullobj id={el.get('id')} jumps {dist:.0f}px in {dt_ms:.0f}ms at t={float(a.get('t'))*total_ms:.0f}ms")
+                ease = b.get("e") or ""
+                if dist > width * 0.25 and ease.startswith("cubicBezier 0.70 0.0 0.92 0.25"):
+                    warnings.append(f"CAM_HARD_STOP: nullobj id={el.get('id')} moves {dist:.0f}px using ease-in smash_in into a stop at t={float(b.get('t'))*total_ms:.0f}ms (use whip_silk/whip_sym/snap_out to coast gently)")
+                if dist > width * 0.65 and dt_ms > 0 and (dist / dt_ms * 1000.0) > width * 4.2:
+                    warnings.append(f"CAM_TOO_FAST: nullobj id={el.get('id')} moves {dist:.0f}px in {dt_ms:.0f}ms ({dist/dt_ms*1000:.0f}px/s) — lengthen transition or shorten distance")
 
     # 2. Check world_camera station travel & transition overlap
     stations = sorted(spec.get("world_camera", {}).get("stations", []), key=lambda s: int(s["start_ms"]))

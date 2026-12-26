@@ -27,10 +27,12 @@ Jangan berhenti pada *build* pertama yang lolos sintaks. Bekerjalah seperti edit
 ## 2. Tracking Fokus Kamera (`world_camera` + `camera_beats`)
 Gunakan **1 kanvas dunia berkelanjutan** agar transisi dan fokus terasa menyatu:
 - Gunakan **`beats[]`** (di dalam station atau global) untuk menuntun mata penonton pada momen penting dengan 3 peran kamera:
-  - **`highlight`** (`smash_in`): *push-in* mendekati kata kunci, objek, atau detail foto untuk memberi penekanan.
+  - **`highlight`** (`whip_silk` — *smooth push-in* dengan deselerasi halus, bukan *smash* berhenti mendadak!): mendekati kata kunci, objek, atau detail foto.
   - **`reveal`** (`snap_out`): *pull-back* membuka ruang dan memperlihatkan hubungan antar elemen.
-  - **`move`** (`whip_sym`): meluncur halus (biasanya `260–420 ms` + `motionblur`) menuju fokus berikutnya.
-- Beri ruang *drift* kecil yang terasa selama hold agar layar tetap bernyawa (periksa `still_pct` & `cam_pan_pct` di `probe.json`).
+  - **`move`** (`whip_sym` — `cubicBezier 0.76 0.0 0.14 1.0`): meluncur mulus; durasi otomatis melar sesuai jarak (sekitar `340–680 ms`) agar tidak terasa *strobing*.
+  - *(`smash_in` hanya dipakai bila kamera menembus *hard cut*/kilatan transisi — hindari mendarat di atas teks dengan `smash_in`!)*
+- Beri **background dunia tunggal kontinu** (`0..totalTime`) untuk permukaan yang sama (mis. kertas grid/lantai meja) — hindari menumpuk 5–6 potongan gambar background terpisah yang rawan memunculkan garis sambungan atau terpotong `endTime` saat masih terlihat kamera.
+- Pasang efek **`motionblur`** pada elemen besar/utama bila melintasi kamera cepat agar transisi tidak patah.
 - **Aksen presisi:** pakai `"attach_to": "<id_target>"` + `"attach_offset": [dx, dy]` agar lingkaran sorot, garis bawah, atau strip kertas otomatis menempel tepat di posisi teks/objek targetnya.
 
 ## 3. Aset, Kedalaman, & Kerapian Teknis
