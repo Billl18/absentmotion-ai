@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AM XML Previewer (Calibrated)</title>
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --card: #ffffff;
+      --border: #d8e0ee;
+      --text: #151b29;
+      --muted: #606d86;
+      --accent: #0ea574;
+      --accent-soft: #e6f7f1;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text);
+      min-height: 100vh; display: flex; flex-direction: column;
+    }
+    body.headless { background: #000; margin: 0; overflow: hidden; }
+    body.headless header, body.headless .controls, body.headless .side, body.headless .warnbar { display: none !important; }
+    body.headless main { padding: 0; display: block; }
+    body.headless .stage-wrap { border: none; border-radius: 0; box-shadow: none; padding: 0; background: transparent; }
+
+    header {
+      background: var(--card); border-bottom: 1px solid var(--border);
+      padding: 12px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between;
+    }
+    header h1 { margin: 0; font-size: 16px; }
+    header .sub { font-size: 12px; color: var(--muted); }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    button, label.btn {
+      font-family: inherit; font-size: 12px; font-weight: 600;
+      padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    }
+    button:hover, label.btn:hover { background: #eef2f8; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: #0c8e63; }
+
+    main {
+      flex: 1; display: grid; grid-template-columns: 1fr 290px; gap: 16px;
+      padding: 16px 18px; max-width: 1280px; width: 100%; margin: 0 auto;
+    }
+    .stage-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .stage-wrap {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px; display: grid; place-items: center; position: relative; min-height: 440px;
+      box-shadow: 0 4px 18px rgba(15,23,42,0.05);
+    }
+    .stage-wrap.drag { border: 2px dashed var(--accent); background: var(--accent-soft); }
+    canvas#stage {
+      max-width: 100%; max-height: 68vh; width: auto; height: auto;
+      border-radius: 8px; background: #12131f; box-shadow: 0 8px 26px rgba(0,0,0,0.22);
+    }
+    .drop-empty {
+      position: absolute; inset: 14px; display: grid; place-items: center; text-align: center;
+      pointer-events: none; color: #dbe4f7; font-size: 14px; padding: 20px;
+    }
+    .drop-empty strong { display: block; font-size: 16px; margin-bottom: 6px; color: #fff; }
+
+    .controls {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .scrub-row { display: flex; align-items: center; gap: 10px; }
+    input[type="range"] { flex: 1; accent-color: var(--accent); }
+    .time { font-family: var(--mono); font-size: 12px; color: var(--muted); min-width: 112px; text-align: right; }
+
+    .warnbar {
+      display: none; background: var(--warn-bg); color: var(--warn);
+      border: 1px solid #fcd34d; border-radius: 10px; padding: 8px 12px; font-size: 12px;
+    }
+    .warnbar.show { display: block; }
+
+    .side {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 14px; display: flex; flex-direction: column; gap: 12px; max-height: 82vh; overflow-y: auto;
+    }
+    .side h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .kv { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; line-height: 1.55; }
+    .layer-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+    .layer-list li {
+      padding: 5px 8px; border-radius: 6px; border: 1px solid #e6ecf5; background: #fafbfd;
+      display: flex; justify-content: space-between; gap: 6px;
+    }
+    .layer-list li .tag { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+    .bm-btn { font-family: var(--mono); font-size: 10px; padding: 3px 7px; }
+    .cal-note { font-size: 11px; color: var(--muted); line-height: 1.45; }
+
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; }
+      .side { max-height: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AM XML Previewer</h1>
+      <div class="sub">Tarik file <code>.xml</code> Alight Motion ke layar untuk Play, Scrub, &amp; Export QA Sheet PNG</div>
+    </div>
+    <div class="row">
+      <label class="btn primary">Buka .xml <input id="xmlFile" type="file" accept=".xml" hidden></label>
+      <label class="btn">Audio (opsional) <input id="audioFile" type="file" accept="audio/*" hidden></label>
+      <button id="btnSheet" type="button" disabled>Export QA Sheet PNG</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage-col">
+      <div id="dropZone" class="stage-wrap">
+        <canvas id="stage" width="1080" height="1080"></canvas>
+        <div id="dropEmpty" class="drop-empty">
+          <div>
+            <strong>Tarik &amp; Lepas File .xml Alight Motion di Sini</strong>
+            atau klik tombol <b>Buka .xml</b> di kanan atas.<br>
+            <span style="opacity:0.75;font-size:12px;">Kalibrasi aktif: AM 5.0.273 (half-size shape, text ×2.3, nullobj, embedScene, border, shadow, glass, flip3)</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="warnBar" class="warnbar"></div>
+
+      <div class="controls">
+        <div class="scrub-row">
+          <button id="btnPlay" type="button" class="primary" disabled>Play</button>
+          <button id="btnRestart" type="button" disabled>Awal</button>
+          <input id="scrub" type="range" min="0" max="1000" value="0" step="10" disabled>
+          <span id="timeLabel" class="time">00:00.00 / 00:00.00</span>
+        </div>
+        <div id="bmRow" class="row"></div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <h2>Info Proyek</h2>
+      <div id="metaBox" class="kv">Belum ada .xml dimuat.</div>
+
+      <h2>Slot Foto / Uji</h2>
+      <div id="photoSlots" class="cal-note">Jika proyek punya layer <code>FOTO</code> / <code>media</code>, upload gambar uji di sini untuk melihat posisinya.</div>
+
+      <h2>Daftar Layer</h2>
+      <ul id="layerList" class="layer-list"></ul>
+
+      <div class="cal-note">
+        <b>Catatan jujur:</b> efek shader tertutup AM (seperti <i>gaussianblur</i>, <i>glass</i>, <i>flip3</i>, <i>vignette</i>) diaproksimasi secara ringan di Canvas 2D supaya tetap cepat &amp; akurat untuk cek layout, timing, ukuran teks, dan gerak.
+      </div>
+    </aside>
+  </main>
+
+  <audio id="audioEl" hidden></audio>
+
+  <script>
+    // Sinkron dengan calibration_profile.json (V1 + V2 + V3 hasil export asli Alight Motion 5.0.273)
+    const CAL = {
+      shapeSizeFactor: 2.0,   // shape.size di AM = HALF-SIZE
+      textSizeFactor: 2.3,    // text.size di AM ~2.3x pixel canvas 1080
+      flip3Perspective: 0.0011,
+      glassBorderAlpha: 0.52,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("stage");
+    const ctx = canvas.getContext("2d");
+
+    let docModel = null;
+    let playing = false;
+    let curMs = 0;
+    let lastTs = 0;
+    let rafId = null;
+    let photoImages = {}; // slot label -> HTMLImageElement
+    const embedCache = new Map();
+    const offA = document.createElement("canvas");
+    const offB = document.createElement("canvas");
+
+    function parseColor(hex) {
+      if (!hex) return { r: 255, g: 255, b: 255, a: 1, css: "rgba(255,255,255,1)" };
+      const c = String(hex).trim().replace(/^#/, "");
+      let a = 255, r = 255, g = 255, b = 255;
+      if (c.length === 8) {
+        a = parseInt(c.slice(0, 2), 16);
+        r = parseInt(c.slice(2, 4), 16);
+        g = parseInt(c.slice(4, 6), 16);
+        b = parseInt(c.slice(6, 8), 16);
+      } else if (c.length === 6) {
+        r = parseInt(c.slice(0, 2), 16);
+        g = parseInt(c.slice(2, 4), 16);
+        b = parseInt(c.slice(4, 6), 16);
+      }
+      const af = +(a / 255).toFixed(4);
+      return { r, g, b, a: af, css: `rgba(${r},${g},${b},${af})` };
+    }
+
+    function lerp(a, b, u) { return a + (b - a) * u; }
+    function lerpColor(c1, c2, u) {
+      const a = parseColor(c1), b = parseColor(c2);
+      const r = Math.round(lerp(a.r, b.r, u));
+      const g = Math.round(lerp(a.g, b.g, u));
+      const bl = Math.round(lerp(a.b, b.b, u));
+      const al = +(lerp(a.a, b.a, u)).toFixed(4);
+      return `rgba(${r},${g},${bl},${al})`;
+    }
+
+    // Exact cubicBezier(x1,y1,x2,y2) solver via Newton-Raphson + bisection fallback
+    function solveCubicBezier(x1, y1, x2, y2, x) {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+      const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+      const sampleX = (t) => ((ax * t + bx) * t + cx) * t;
+      const sampleY = (t) => ((ay * t + by) * t + cy) * t;
+      const sampleDX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+      let t = x;
+      for (let i = 0; i < 6; i++) {
+        const err = sampleX(t) - x;
+        const dx = sampleDX(t);
+        if (Math.abs(err) < 1e-5 || Math.abs(dx) < 1e-5) break;
+        t -= err / dx;
+      }
+      if (t < 0 || t > 1 || Math.abs(sampleX(t) - x) > 1e-3) {
+        let lo = 0, hi = 1; t = x;
+        for (let i = 0; i < 12; i++) {
+          const sx = sampleX(t);
+          if (Math.abs(sx - x) < 1e-5) break;
+          if (sx < x) lo = t; else hi = t;
+          t = (lo + hi) * 0.5;
+        }
+      }
+      return sampleY(t);
+    }
+
+    function evalEase(eStr, u) {
+      u = Math.max(0, Math.min(1, u));
+      if (!eStr || eStr === "linear") return u;
+      let s = eStr.trim();
+      let rev = false;
+      if (s.startsWith("reverse ")) { rev = true; s = s.slice(8).trim(); }
+      if (s.startsWith("local ")) { s = s.slice(6).trim(); }
+      let out = u;
+      const mCb = s.match(/^cubicBezier\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/i);
+      if (mCb) {
+        out = solveCubicBezier(+mCb[1], +mCb[2], +mCb[3], +mCb[4], u);
+      } else if (s.startsWith("bounce")) {
+        // Approximate AM bounce(elasticity, damping) overshoot settle
+        const c1 = 7.5625, d1 = 2.75;
+        let x = u;
+        if (x < 1 / d1) out = c1 * x * x;
+        else if (x < 2 / d1) out = c1 * (x -= 1.5 / d1) * x + 0.75;
+        else if (x < 2.5 / d1) out = c1 * (x -= 2.25 / d1) * x + 0.9375;
+        else out = c1 * (x -= 2.625 / d1) * x + 0.984375;
+      } else if (s.startsWith("step")) {
+        const p = parseFloat(s.split(/\s+/)[1] || "0.5");
+        out = u >= p ? 1 : 0;
+      }
+      return rev ? 1 - out : out;
+    }
+
+    function parseVal(raw, hint) {
+      const s = String(raw ?? "").trim();
+      if (s.startsWith("#")) return s;
+      if (s === "true") return true;
+      if (s === "false") return false;
+      if (s.includes(",")) return s.split(",").map((x) => parseFloat(x.trim()));
+      const n = parseFloat(s);
+      return Number.isFinite(n) ? n : s;
+    }
+
+    function parseAnimNode(el, fallback) {
+      if (!el) return { staticVal: fallback, kfs: null };
+      const kfs = Array.from(el.children).filter((c) => c.tagName === "kf").map((k) => ({
+        t: parseFloat(k.getAttribute("t") || "0"),
+        v: parseVal(k.getAttribute("v")),
+        e: k.getAttribute("e") || "linear",
+      }));
+      if (kfs.length > 0) {
+        kfs.sort((a, b) => a.t - b.t);
+        return { staticVal: kfs[0].v, kfs };
+      }
+      const val = el.getAttribute("value");
+      return { staticVal: val !== null ? parseVal(val) : fallback, kfs: null };
+    }
+
+    function evalAnim(anim, tNorm) {
+      if (!anim) return 0;
+      if (!anim.kfs || anim.kfs.length === 0) return anim.staticVal;
+      const kfs = anim.kfs;
+      if (tNorm <= kfs[0].t) return kfs[0].v;
+      if (tNorm >= kfs[kfs.length - 1].t) return kfs[kfs.length - 1].v;
+      for (let i = 0; i < kfs.length - 1; i++) {
+        const a = kfs[i], b = kfs[i + 1];
+        if (tNorm >= a.t && tNorm <= b.t) {
+          const span = b.t - a.t || 1e-6;
+          // Di AM, atribut e pada kf tujuan (atau awal bila kf akhir tidak punya e) mendefinisikan kurva segmen.
+          const easeStr = (b.e && b.e !== "linear") ? b.e : (a.e || "linear");
+          const u = evalEase(easeStr, (tNorm - a.t) / span);
+          if (typeof a.v === "string" && a.v.startsWith("#") && typeof b.v === "string" && b.v.startsWith("#")) {
+            return lerpColor(a.v, b.v, u);
+          }
+          if (Array.isArray(a.v) && Array.isArray(b.v)) {
+            return a.v.map((av, idx) => lerp(av, b.v[idx] ?? av, u));
+          }
+          if (typeof a.v === "number" && typeof b.v === "number") return lerp(a.v, b.v, u);
+          return a.v;
+        }
+      }
+      return kfs[kfs.length - 1].v;
+    }
+
+    function parsePropsMap(parentEl) {
+      const map = {};
+      for (const ch of parentEl.children) {
+        if (ch.tagName === "property") {
+          const name = ch.getAttribute("name");
+          if (name) map[name] = parseAnimNode(ch, 0);
+        }
+      }
+      return map;
+    }
+
+    function parseScene(sceneEl) {
+      const width = parseFloat(sceneEl.getAttribute("width") || "1080");
+      const height = parseFloat(sceneEl.getAttribute("height") || "1080");
+      const totalTime = parseFloat(sceneEl.getAttribute("totalTime") || "5000");
+      const fps = parseFloat(sceneEl.getAttribute("fps") || "60");
+      const bgcolor = sceneEl.getAttribute("bgcolor") || "#FF000000";
+      const title = sceneEl.getAttribute("title") || "Untitled";
+      const warnings = new Set();
+      const bookmarks = [];
+      const layers = [];
+      const byId = new Map();
+
+      for (const ch of sceneEl.children) {
+        if (ch.tagName === "bookmark") {
+          bookmarks.push(parseFloat(ch.getAttribute("t") || "0"));
+          continue;
+        }
+        if (!["shape", "text", "nullobj", "embedScene", "camera", "group", "color"].includes(ch.tagName)) continue;
+
+        const id = ch.getAttribute("id") || String(layers.length + 1);
+        const tfEl = ch.querySelector(":scope > transform");
+        const gradEl = ch.querySelector(":scope > gradient");
+        const borderEl = ch.querySelector(":scope > border");
+        const shadowEl = ch.querySelector(":scope > shadow");
+        const strokeEl = ch.querySelector(":scope > path-stroke");
+        const fillEl = ch.querySelector(":scope > fillColor");
+        const contentEl = ch.querySelector(":scope > content");
+        const innerSceneEl = ch.tagName === "embedScene" ? ch.querySelector(":scope > scene") : null;
+
+        const effects = Array.from(ch.children).filter((e) => e.tagName === "effect").map((e) => {
+          const eid = e.getAttribute("id") || "";
+          if (eid === "com.alightcreative.fourcolorgradient") {
+            warnings.add("Ditemukan fourcolorgradient — di AM 5.x bisa memunculkan lingkaran hitam di sudut. Disarankan ganti <gradient> linear + orb blur.");
+          }
+          return { id: eid, props: parsePropsMap(e), la: e.getAttribute("locallyApplied") !== "false" };
+        });
+
+        if (ch.tagName === "camera") warnings.add("Tag <camera> terdeteksi — belum terkalibrasi penuh di previewer.");
+        const fillType = ch.getAttribute("fillType") || "color";
+        if (fillType === "media") warnings.add("Layer media ditemukan — gunakan panel Slot Foto untuk memasukkan gambar uji.");
+
+        const layer = {
+          tag: ch.tagName,
+          id,
+          label: ch.getAttribute("label") || `${ch.tagName}#${id}`,
+          startTime: parseFloat(ch.getAttribute("startTime") || "0"),
+          endTime: parseFloat(ch.getAttribute("endTime") || String(totalTime)),
+          parent: ch.getAttribute("parent") || null,
+          clippingMask: ch.getAttribute("clippingMask") === "true",
+          hidden: ch.getAttribute("hidden") === "true",
+          fillType,
+          shape: ch.getAttribute("s") || ".rect",
+          fillColor: fillEl ? fillEl.getAttribute("value") : null,
+          gradient: gradEl ? {
+            type: gradEl.getAttribute("type") || "linear",
+            startColor: gradEl.getAttribute("startColor") || "#FF000000",
+            endColor: gradEl.getAttribute("endColor") || "#FFFFFFFF",
+            start: parseVal(gradEl.getAttribute("start") || "0,0"),
+            end: parseVal(gradEl.getAttribute("end") || "1,1"),
+          } : null,
+          border: borderEl ? {
+            direction: borderEl.getAttribute("direction") || "inside",
+            color: parseAnimNode(borderEl.querySelector(":scope > color"), "#FFFFFFFF"),
+            size: parseAnimNode(borderEl.querySelector(":scope > size"), 2),
+          } : null,
+          shadow: shadowEl ? {
+            color: parseAnimNode(shadowEl.querySelector(":scope > color"), "#FF000000"),
+            opacity: parseAnimNode(shadowEl.querySelector(":scope > opacity"), 0.5),
+            size: parseAnimNode(shadowEl.querySelector(":scope > size"), 16),
+            offset: parseAnimNode(shadowEl.querySelector(":scope > offset"), [0, 12]),
+          } : null,
+          pathStroke: strokeEl ? {
+            color: parseAnimNode(strokeEl.querySelector(":scope > color"), "#FFFFFFFF"),
+            size: parseAnimNode(strokeEl.querySelector(":scope > size"), 12),
+          } : null,
+          transform: {
+            location: parseAnimNode(tfEl?.querySelector(":scope > location"), [width / 2, height / 2, 0]),
+            scale: parseAnimNode(tfEl?.querySelector(":scope > scale"), [1, 1]),
+            rotation: parseAnimNode(tfEl?.querySelector(":scope > rotation"), 0),
+            opacity: parseAnimNode(tfEl?.querySelector(":scope > opacity"), 1),
+          },
+          props: parsePropsMap(ch),
+          effects,
+          text: ch.tagName === "text" ? {
+            content: contentEl ? contentEl.textContent : "",
+            size: parseFloat(ch.getAttribute("size") || "18"),
+            font: ch.getAttribute("font") || "",
+            wrapWidth: parseFloat(ch.getAttribute("wrapWidth") || "600"),
+            align: ch.getAttribute("align") || "center",
+          } : null,
+          innerScene: innerSceneEl ? parseScene(innerSceneEl) : null,
+        };
+        layers.push(layer);
+        byId.set(id, layer);
+      }
+      return { title, width, height, totalTime, fps, bgcolor, bookmarks, layers, byId, warnings: [...warnings] };
+    }
+
+    function getNormT(layer, ms) {
+      const span = layer.endTime - layer.startTime || 1;
+      return Math.max(0, Math.min(1, (ms - layer.startTime) / span));
+    }
+
+    function getFx(layer, suffix) {
+      return layer.effects.find((e) => e.id === suffix || e.id.endsWith("." + suffix));
+    }
+
+    function getTransformState(layer, ms) {
+      const tn = getNormT(layer, ms);
+      const localSec = (ms - layer.startTime) / 1000;
+      const locRaw = evalAnim(layer.transform.location, tn);
+      let x = Array.isArray(locRaw) ? (locRaw[0] ?? 0) : 0;
+      let y = Array.isArray(locRaw) ? (locRaw[1] ?? 0) : 0;
+      const scRaw = evalAnim(layer.transform.scale, tn);
+      let sx = Array.isArray(scRaw) ? (scRaw[0] ?? 1) : (typeof scRaw === "number" ? scRaw : 1);
+      let sy = Array.isArray(scRaw) ? (scRaw[1] ?? sx) : sx;
+      let rot = Number(evalAnim(layer.transform.rotation, tn)) || 0;
+      const op = Math.max(0, Math.min(1, Number(evalAnim(layer.transform.opacity, tn))));
+
+      const osc = getFx(layer, "oscillate2") || getFx(layer, "oscillate");
+      if (osc) {
+        const ang = (Number(evalAnim(osc.props.angle, tn)) || 0) * Math.PI / 180;
+        const freq = Number(evalAnim(osc.props.freq, tn)) || 1;
+        const mag = Number(evalAnim(osc.props.mag, tn)) || 0;
+        const phase = Number(evalAnim(osc.props.phase, tn)) || 0;
+        const wave = Math.sin(2 * Math.PI * (freq * localSec + phase));
+        x += Math.cos(ang) * mag * wave;
+        y += Math.sin(ang) * mag * wave;
+      }
+      const sw = getFx(layer, "swing2") || getFx(layer, "swing");
+      if (sw) {
+        const freq = Number(evalAnim(sw.props.freq, tn)) || 1;
+        const a1 = Number(evalAnim(sw.props.a1, tn)) || 0;
+        const a2 = Number(evalAnim(sw.props.a2, tn)) || 0;
+        const phase = Number(evalAnim(sw.props.phase, tn)) || 0;
+        const u = 0.5 + 0.5 * Math.sin(2 * Math.PI * (freq * localSec + phase));
+        rot += lerp(a1, a2, u);
+      }
+      const pul = getFx(layer, "pulsate2");
+      if (pul) {
+        const freq = Number(evalAnim(pul.props.freq, tn)) || 1;
+        const mn = Number(evalAnim(pul.props.minsize, tn)) || 0.9;
+        const mx = Number(evalAnim(pul.props.maxsize, tn)) || 1.1;
+        const phase = Number(evalAnim(pul.props.phase, tn)) || 0;
+        const p = lerp(mn, mx, 0.5 + 0.5 * Math.sin(2 * Math.PI * (freq * localSec + phase)));
+        sx *= p; sy *= p;
+      }
+      const sp = getFx(layer, "spin");
+      if (sp) {
+        const rpm = Number(evalAnim(sp.props.rpm, tn)) || 0;
+        rot += (rpm / 60) * 360 * localSec;
+      }
+      const sh = getFx(layer, "shake2");
+      if (sh) {
+        const freq = Number(evalAnim(sh.props.freq, tn)) || 2;
+        const mag = Number(evalAnim(sh.props.mag, tn)) || 0;
+        const seed = Number(evalAnim(sh.props.seed, tn)) || 0;
+        x += Math.sin(localSec * freq * 11 + seed * 17) * mag * 0.45;
+        y += Math.cos(localSec * freq * 13 + seed * 29) * mag * 0.45;
+      }
+      return { x, y, sx, sy, rot, op, tn };
+    }
+
+    function applyParentChain(targetCtx, layer, scene, ms) {
+      const chain = [];
+      let cur = layer;
+      const guard = new Set();
+      while (cur && !guard.has(cur.id)) {
+        guard.add(cur.id);
+        chain.unshift(cur);
+        cur = cur.parent ? scene.byId.get(cur.parent) : null;
+      }
+      let opAcc = 1;
+      for (const node of chain) {
+        const st = getTransformState(node, ms);
+        targetCtx.translate(st.x, st.y);
+        if (st.rot) targetCtx.rotate(st.rot * Math.PI / 180);
+        targetCtx.scale(st.sx, st.sy);
+        opAcc *= st.op;
+      }
+      return opAcc;
+    }
+
+    function buildShapePath(c, layer, tn) {
+      const s = layer.shape;
+      c.beginPath();
+      const szRaw = layer.props.size ? evalAnim(layer.props.size, tn) : [50, 50];
+      const fullW = (Array.isArray(szRaw) ? szRaw[0] : szRaw) * CAL.shapeSizeFactor;
+      const fullH = (Array.isArray(szRaw) ? szRaw[1] : szRaw) * CAL.shapeSizeFactor;
+
+      if (s === ".rect") {
+        c.rect(-fullW / 2, -fullH / 2, fullW, fullH);
+      } else if (s === ".roundrect" || s === ".callout.roundrect") {
+        const r = Math.min(fullW / 2, fullH / 2, Number(layer.props.cornerRadius ? evalAnim(layer.props.cornerRadius, tn) : 25) || 0);
+        c.roundRect(-fullW / 2, -fullH / 2, fullW, fullH, r);
+        if (s === ".callout.roundrect") {
+          const tail = layer.props.tail ? evalAnim(layer.props.tail, tn) : [-24, 92];
+          const tw = Number(layer.props.tailWidth ? evalAnim(layer.props.tailWidth, tn) : 26) || 26;
+          c.moveTo(tail[0] - tw / 2, fullH / 2 - 2);
+          c.lineTo(tail[0], tail[1]);
+          c.lineTo(tail[0] + tw / 2, fullH / 2 - 2);
+          c.closePath();
+        }
+      } else if (s === ".circle") {
+        c.ellipse(0, 0, Math.abs(fullW / 2), Math.abs(fullH / 2), 0, 0, Math.PI * 2);
+      } else if (s === ".poly" || s === ".star") {
+        const count = Math.round(Number(evalAnim(layer.props[s === ".poly" ? "sideCount" : "pointCount"], tn)) || (s === ".poly" ? 6 : 5));
+        const rOut = Number(evalAnim(layer.props[s === ".poly" ? "radius" : "outerRadius"], tn)) || 60;
+        const rIn = s === ".star" ? (Number(evalAnim(layer.props.innerRadius, tn)) || rOut * 0.5) : rOut;
+        const offA = (Number(evalAnim(layer.props.offsetAngle, tn)) || 0) * Math.PI / 180 - Math.PI / 2;
+        const totalPts = s === ".star" ? count * 2 : count;
+        for (let i = 0; i < totalPts; i++) {
+          const rr = (s === ".star" && i % 2 === 1) ? rIn : rOut;
+          const a = offA + (i * Math.PI * 2) / totalPts;
+          if (i === 0) c.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+          else c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        }
+        c.closePath();
+      } else if (s === ".arc" || s === ".pie") {
+        const r = Number(evalAnim(layer.props.radius, tn)) || 80;
+        const sa = ((Number(evalAnim(layer.props.startAngle, tn)) || 0) - 90) * Math.PI / 180;
+        const ea = ((Number(evalAnim(layer.props.endAngle, tn)) || 90) - 90) * Math.PI / 180;
+        if (s === ".pie") { c.moveTo(0, 0); c.arc(0, 0, r, sa, ea); c.closePath(); }
+        else { c.arc(0, 0, r, sa, ea); }
+      } else if (s === ".plus") {
+        const stem = Number(evalAnim(layer.props.stemSize, tn)) || fullW * 0.32;
+        c.rect(-stem / 2, -fullH / 2, stem, fullH);
+        c.rect(-fullW / 2, -stem / 2, fullW, stem);
+      } else {
+        c.rect(-fullW / 2, -fullH / 2, fullW, fullH);
+      }
+      return { w: fullW, h: fullH };
+    }
+
+    function cssFromVal(v) {
+      if (typeof v === "string" && v.startsWith("rgba")) return v;
+      return parseColor(v).css;
+    }
+
+    function makeFillStyle(c, layer, w, h) {
+      if (layer.gradient) {
+        const g = layer.gradient;
+        const c1 = parseColor(g.startColor).css;
+        const c2 = parseColor(g.endColor).css;
+        if (g.type === "radial") {
+          const r = Math.max(w, h) * 0.55;
+          const gr = c.createRadialGradient(0, 0, r * 0.08, 0, 0, r);
+          gr.addColorStop(0, c1); gr.addColorStop(1, c2);
+          return gr;
+        }
+        const x1 = (g.start[0] - 0.5) * w, y1 = (g.start[1] - 0.5) * h;
+        const x2 = (g.end[0] - 0.5) * w, y2 = (g.end[1] - 0.5) * h;
+        const gr = c.createLinearGradient(x1, y1, x2, y2);
+        gr.addColorStop(0, c1); gr.addColorStop(1, c2);
+        return gr;
+      }
+      return parseColor(layer.fillColor || "#FFFFFFFF").css;
+    }
+
+    function wrapLines(c, text, maxW) {
+      const words = String(text || "").split(/\s+/);
+      const lines = [];
+      let cur = "";
+      for (const word of words) {
+        const test = cur ? cur + " " + word : word;
+        if (cur && c.measureText(test).width > maxW) { lines.push(cur); cur = word; }
+        else cur = test;
+      }
+      if (cur || !lines.length) lines.push(cur);
+      return lines;
+    }
+
+    function deterministicScramble(str, amount, evo, seed, keepSpace) {
+      if (amount <= 0.01) return str;
+      const alpha = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
+      const out = [];
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (keepSpace && /\s/.test(ch)) { out.push(ch); continue; }
+        const h = Math.abs(Math.sin((i + 1) * 12.9898 + Math.floor(evo * 6) * 78.233 + seed * 37.7));
+        if (h < amount) out.push(alpha[Math.floor((h * 997) % alpha.length)]);
+        else out.push(ch);
+      }
+      return out.join("");
+    }
+
+    function drawShapeContent(c, layer, tn, sceneW, sceneH) {
+      const four = getFx(layer, "fourcolorgradient");
+      const glass = getFx(layer, "glass");
+      const flip3 = getFx(layer, "flip3");
+      const gblur = getFx(layer, "gaussianblur");
+      const sglow = getFx(layer, "softglow");
+      const vig = getFx(layer, "vignette");
+
+      // Approximasi vignette global
+      if (vig) {
+        const str = Number(evalAnim(vig.props.strength, tn)) || 0.45;
+        const ov = parseColor(evalAnim(vig.props.overlaycolor, tn) || "#FF05060C");
+        const gr = c.createRadialGradient(0, 0, Math.min(sceneW, sceneH) * 0.25, 0, 0, Math.max(sceneW, sceneH) * 0.72);
+        gr.addColorStop(0, "rgba(0,0,0,0)");
+        gr.addColorStop(1, `rgba(${ov.r},${ov.g},${ov.b},${Math.min(0.85, str * 0.9)})`);
+        c.fillStyle = gr;
+        c.fillRect(-sceneW / 2, -sceneH / 2, sceneW, sceneH);
+        return;
+      }
+
+      const sz = buildShapePath(c, layer, tn);
+      const pad = Math.max(60, (layer.shadow ? Number(evalAnim(layer.shadow.size, tn)) * 2.2 : 0) + (gblur ? 120 : 0));
+
+      // Jika flip3 aktif: gambar kartu datar ke offscreen dulu lalu gambar ulang dengan perspektif strip miring + specular sheen
+      if (flip3 && sz.w > 2 && sz.h > 2) {
+        const angDeg = Number(evalAnim(flip3.props.angle, tn)) || 0;
+        const axisDeg = Number(evalAnim(flip3.props.axis, tn)) || 0;
+        const rad = angDeg * Math.PI / 180;
+        const cw = Math.ceil(sz.w + 40), ch = Math.ceil(sz.h + 40);
+        offA.width = cw; offA.height = ch;
+        const oc = offA.getContext("2d");
+        oc.clearRect(0, 0, cw, ch);
+        oc.save(); oc.translate(cw / 2, ch / 2);
+        // Sesuai hasil kalibrasi V3: flip3 meratakan rounded rect jadi kotak tegas
+        oc.fillStyle = makeFillStyle(oc, layer, sz.w, sz.h);
+        oc.fillRect(-sz.w / 2, -sz.h / 2, sz.w, sz.h);
+        if (layer.border) {
+          oc.strokeStyle = cssFromVal(evalAnim(layer.border.color, tn));
+          oc.lineWidth = Number(evalAnim(layer.border.size, tn)) || 2;
+          oc.strokeRect(-sz.w / 2, -sz.h / 2, sz.w, sz.h);
+        }
+        // Subtle specular sheen simulating flip3 enableLight
+        const sheen = oc.createLinearGradient(-sz.w / 2, -sz.h / 2, sz.w / 2, sz.h / 2);
+        const lum = Math.min(0.45, Math.abs(Math.sin(rad)) * 0.75 + 0.08);
+        sheen.addColorStop(0, `rgba(255,255,255,${lum})`);
+        sheen.addColorStop(0.55, "rgba(255,255,255,0.03)");
+        sheen.addColorStop(1, "rgba(0,0,0,0.08)");
+        oc.fillStyle = sheen;
+        oc.fillRect(-sz.w / 2, -sz.h / 2, sz.w, sz.h);
+        oc.restore();
+
+        if (layer.shadow) {
+          const sCol = parseColor(evalAnim(layer.shadow.color, tn));
+          const sOp = Number(evalAnim(layer.shadow.opacity, tn)) || 0.5;
+          const sOff = evalAnim(layer.shadow.offset, tn) || [0, 20];
+          c.save();
+          c.shadowColor = `rgba(${sCol.r},${sCol.g},${sCol.b},${sOp})`;
+          c.shadowBlur = Number(evalAnim(layer.shadow.size, tn)) || 20;
+          c.shadowOffsetX = sOff[0]; c.shadowOffsetY = sOff[1];
+        }
+        // Non-overlapping perspective projection strips (zero vertical alpha seams)
+        const strips = 160;
+        const cosA = Math.cos(rad), sinA = Math.sin(rad);
+        const axisRot = axisDeg * Math.PI / 180;
+        const projX = (u) => {
+          const xn = u - 0.5;
+          const z = xn * sz.w * sinA;
+          const p = 1 / (1 + z * CAL.flip3Perspective);
+          return { x: xn * cw * cosA * p, h: ch * p };
+        };
+        c.save();
+        c.rotate(axisRot * 0.25);
+        const xs = [];
+        for (let i = 0; i <= strips; i++) xs.push(projX(i / strips));
+        for (let i = 0; i < strips; i++) {
+          const a = xs[i], b = xs[i + 1];
+          const x0 = Math.round(Math.min(a.x, b.x));
+          const x1 = Math.round(Math.max(a.x, b.x));
+          const dw = x1 - x0;
+          if (dw <= 0) continue;
+          const dh = (a.h + b.h) * 0.5;
+          c.drawImage(offA, (i / strips) * cw, 0, cw / strips, ch, x0, -dh / 2, dw, dh);
+        }
+        c.restore();
+        if (layer.shadow) c.restore();
+        return;
+      }
+
+      // Apply gaussian blur approximation via canvas filter (cached fast enough for small preview/QA)
+      if (gblur) {
+        const str = Number(evalAnim(gblur.props.strength, tn)) || 0.25;
+        c.save();
+        c.filter = `blur(${Math.round(str * 110)}px)`;
+      } else if (sglow) {
+        const str = Number(evalAnim(sglow.props.strength, tn)) || 0.2;
+        const gc = parseColor(evalAnim(sglow.props.color, tn) || "#FFFFFFFF");
+        c.save();
+        c.shadowColor = gc.css;
+        c.shadowBlur = Math.round(str * 90);
+      }
+
+      if (layer.shadow && !gblur && !sglow) {
+        const sCol = parseColor(evalAnim(layer.shadow.color, tn));
+        const sOp = Number(evalAnim(layer.shadow.opacity, tn)) || 0.5;
+        const sOff = evalAnim(layer.shadow.offset, tn) || [0, 20];
+        c.save();
+        c.shadowColor = `rgba(${sCol.r},${sCol.g},${sCol.b},${sOp})`;
+        c.shadowBlur = Number(evalAnim(layer.shadow.size, tn)) || 20;
+        c.shadowOffsetX = sOff[0]; c.shadowOffsetY = sOff[1];
+      }
+
+      buildShapePath(c, layer, tn);
+      if (four) {
+        // Simulasi smooth 4-corner gradient (menghindari bug sudut hitam AM)
+        c.fillStyle = parseColor(layer.fillColor || "#FF12131F").css;
+        c.fill();
+        c.save(); c.clip();
+        for (let k = 1; k <= 4; k++) {
+          const col = parseColor(evalAnim(four.props[`color${k}`], tn) || "#FF202040");
+          const off = evalAnim(four.props[`offset${k}`], tn) || [0, 0];
+          const gr = c.createRadialGradient(off[0], off[1], 10, off[0], off[1], Math.max(sz.w, sz.h) * 0.85);
+          gr.addColorStop(0, `rgba(${col.r},${col.g},${col.b},0.82)`);
+          gr.addColorStop(1, "rgba(0,0,0,0)");
+          c.fillStyle = gr;
+          c.fillRect(-sz.w / 2, -sz.h / 2, sz.w, sz.h);
+        }
+        c.restore();
+      } else if (layer.fillType !== "none") {
+        // Check if user plugged a test photo into this FOTO placeholder
+        const img = photoImages[layer.label];
+        if (img) {
+          c.save(); c.clip();
+          const sc = Math.max(sz.w / img.width, sz.h / img.height);
+          const iw = img.width * sc, ih = img.height * sc;
+          c.drawImage(img, -iw / 2, -ih / 2, iw, ih);
+          c.restore();
+        } else {
+          c.fillStyle = makeFillStyle(c, layer, sz.w, sz.h);
+          c.fill();
+        }
+      }
+
+      if (layer.shadow && !gblur && !sglow) c.restore();
+      if (gblur || sglow) c.restore();
+
+      // Approximasi bevel Liquid Glass (effect.glass)
+      if (glass) {
+        c.save();
+        buildShapePath(c, layer, tn);
+        const sheen = c.createLinearGradient(-sz.w / 2, -sz.h / 2, sz.w / 2, sz.h / 2);
+        sheen.addColorStop(0, "rgba(255,255,255,0.22)");
+        sheen.addColorStop(0.28, "rgba(255,255,255,0.03)");
+        sheen.addColorStop(0.75, "rgba(255,255,255,0.01)");
+        sheen.addColorStop(1, "rgba(255,255,255,0.12)");
+        c.fillStyle = sheen;
+        c.fill();
+        c.strokeStyle = `rgba(255,255,255,${CAL.glassBorderAlpha})`;
+        c.lineWidth = 3;
+        c.stroke();
+        c.restore();
+      }
+
+      // Native <path-stroke>
+      if (layer.pathStroke) {
+        buildShapePath(c, layer, tn);
+        c.strokeStyle = cssFromVal(evalAnim(layer.pathStroke.color, tn));
+        c.lineWidth = Number(evalAnim(layer.pathStroke.size, tn)) || 12;
+        c.lineCap = "round";
+        c.stroke();
+      }
+
+      // Native <border>
+      if (layer.border) {
+        buildShapePath(c, layer, tn);
+        c.strokeStyle = cssFromVal(evalAnim(layer.border.color, tn));
+        c.lineWidth = Number(evalAnim(layer.border.size, tn)) || 2;
+        c.stroke();
+      }
+    }
+
+    function drawTextContent(c, layer, tn) {
+      const tx = layer.text;
+      let str = tx.content || "";
+      const tp = getFx(layer, "textprogress");
+      if (tp) {
+        const s = Math.max(0, Number(evalAnim(tp.props.start, tn)) || 0);
+        const e = Math.min(1, Number(evalAnim(tp.props.end, tn)) || 1);
+        str = str.slice(Math.floor(s * str.length), Math.ceil(e * str.length));
+      }
+      const tr = getFx(layer, "textrand");
+      if (tr) {
+        const amt = Number(evalAnim(tr.props.amount, tn)) || 0;
+        const evo = Number(evalAnim(tr.props.evo, tn)) || 0;
+        const seed = Number(evalAnim(tr.props.seed, tn)) || 0;
+        const keep = tr.props.preserveSpace ? evalAnim(tr.props.preserveSpace, tn) !== false : true;
+        str = deterministicScramble(str, amt, evo, seed, keep);
+      }
+      const mW = tx.font.match(/weight=(\d+)/);
+      const weight = mW ? mW[1] : "400";
+      const px = Math.round(tx.size * CAL.textSizeFactor);
+      c.font = `${weight} ${px}px "Roboto", system-ui, -apple-system, sans-serif`;
+      c.fillStyle = parseColor(layer.fillColor || "#FFFFFFFF").css;
+      c.textBaseline = "middle";
+      c.textAlign = tx.align || "center";
+
+      const lines = wrapLines(c, str, tx.wrapWidth || 600);
+      const lh = px * 1.18;
+      const startY = -((lines.length - 1) * lh) / 2;
+      const xAnchor = tx.align === "left" ? -tx.wrapWidth / 2 : (tx.align === "right" ? tx.wrapWidth / 2 : 0);
+      for (let i = 0; i < lines.length; i++) {
+        c.fillText(lines[i], xAnchor, startY + i * lh);
+      }
+    }
+
+    function renderScene(targetCtx, scene, ms) {
+      targetCtx.save();
+      targetCtx.clearRect(0, 0, scene.width, scene.height);
+      targetCtx.fillStyle = parseColor(scene.bgcolor).css;
+      targetCtx.fillRect(0, 0, scene.width, scene.height);
+
+      let lastMaskBase = null;
+      for (const layer of scene.layers) {
+        if (layer.hidden || layer.tag === "nullobj") continue;
+        if (ms < layer.startTime || ms > layer.endTime) continue;
+        const tn = getNormT(layer, ms);
+
+        targetCtx.save();
+        // Clipping mask: potong layer ini tepat di dalam bentuk layer mask dasar sebelumnya
+        if (layer.clippingMask && lastMaskBase && lastMaskBase.tag === "shape" && ms >= lastMaskBase.startTime && ms <= lastMaskBase.endTime) {
+          targetCtx.save();
+          applyParentChain(targetCtx, lastMaskBase, scene, ms);
+          buildShapePath(targetCtx, lastMaskBase, getNormT(lastMaskBase, ms));
+          targetCtx.restore();
+          targetCtx.clip();
+        }
+        const opAcc = applyParentChain(targetCtx, layer, scene, ms);
+        if (opAcc <= 0.002) { targetCtx.restore(); continue; }
+        targetCtx.globalAlpha = opAcc;
+
+        if (layer.tag === "shape" || layer.tag === "color") {
+          drawShapeContent(targetCtx, layer, tn, scene.width, scene.height);
+        } else if (layer.tag === "text") {
+          drawTextContent(targetCtx, layer, tn);
+        } else if (layer.tag === "embedScene" && layer.innerScene) {
+          const inner = layer.innerScene;
+          let ec = embedCache.get(layer.id);
+          if (!ec) { ec = document.createElement("canvas"); embedCache.set(layer.id, ec); }
+          if (ec.width !== inner.width || ec.height !== inner.height) {
+            ec.width = inner.width; ec.height = inner.height;
+          }
+          const localMs = Math.max(0, Math.min(inner.totalTime, ms - layer.startTime));
+          renderScene(ec.getContext("2d"), inner, localMs);
+          targetCtx.drawImage(ec, -inner.width / 2, -inner.height / 2);
+        }
+        targetCtx.restore();
+        if (!layer.clippingMask) lastMaskBase = layer;
+      }
+      targetCtx.restore();
+    }
+
+    function fmtTime(ms) {
+      const s = Math.max(0, ms / 1000);
+      const m = Math.floor(s / 60);
+      const r = (s - m * 60).toFixed(2).padStart(5, "0");
+      return `${String(m).padStart(2, "0")}:${r}`;
+    }
+
+    function drawCurrent() {
+      if (!docModel) return;
+      renderScene(ctx, docModel, curMs);
+      $("scrub").value = String(Math.round(curMs));
+      $("timeLabel").textContent = `${fmtTime(curMs)} / ${fmtTime(docModel.totalTime)}`;
+    }
+
+    function tick(ts) {
+      if (!playing || !docModel) return;
+      if (!lastTs) lastTs = ts;
+      curMs += (ts - lastTs);
+      lastTs = ts;
+      if (curMs >= docModel.totalTime) {
+        curMs = 0;
+        const aud = $("audioEl");
+        if (aud.src) { aud.currentTime = 0; aud.play().catch(() => {}); }
+      }
+      drawCurrent();
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function setPlaying(p) {
+      playing = p;
+      $("btnPlay").textContent = p ? "Pause" : "Play";
+      const aud = $("audioEl");
+      if (p) {
+        lastTs = 0;
+        if (aud.src) { aud.currentTime = curMs / 1000; aud.play().catch(() => {}); }
+        rafId = requestAnimationFrame(tick);
+      } else {
+        cancelAnimationFrame(rafId);
+        if (aud.src) aud.pause();
+      }
+    }
+
+    function buildUIForModel(m) {
+      canvas.width = m.width; canvas.height = m.height;
+      $("dropEmpty").style.display = "none";
+      $("btnPlay").disabled = false;
+      $("btnRestart").disabled = false;
+      $("btnSheet").disabled = false;
+      $("scrub").disabled = false;
+      $("scrub").max = String(Math.round(m.totalTime));
+
+      const wBar = $("warnBar");
+      if (m.warnings.length) {
+        wBar.textContent = "Catatan: " + m.warnings.join(" | ");
+        wBar.classList.add("show");
+      } else wBar.classList.remove("show");
+
+      $("metaBox").innerHTML =
+        `<b>${m.title}</b><br>` +
+        `${m.width}×${m.height} · ${m.fps} fps · ${(m.totalTime / 1000).toFixed(2)}s<br>` +
+        `${m.layers.length} layer · ${m.bookmarks.length} bookmark`;
+
+      $("bmRow").innerHTML = m.bookmarks.map((t) =>
+        `<button type="button" class="bm-btn" data-jump="${t}">${(t / 1000).toFixed(1)}s</button>`
+      ).join("");
+
+      $("layerList").innerHTML = m.layers.map((l) =>
+        `<li><span>${l.label}</span><span class="tag">${l.tag} ${(l.startTime/1000).toFixed(1)}-${(l.endTime/1000).toFixed(1)}s</span></li>`
+      ).join("");
+
+      // Photo slot uploaders (auto-detect FOTO placeholders or media layers)
+      const slots = m.layers.filter((l) => l.tag === "shape" && (/foto|photo|media|cover/i.test(l.label) || l.fillType === "media"));
+      const slotBox = $("photoSlots");
+      if (!slots.length) {
+        slotBox.textContent = "Tidak ada slot FOTO/media terdeteksi.";
+      } else {
+        slotBox.innerHTML = slots.map((s) =>
+          `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+             <span style="font-size:11px;color:#151b29;">${s.label}</span>
+             <label class="btn" style="padding:4px 8px;font-size:11px;">Pilih Foto<input type="file" accept="image/*" data-slot="${s.label.replace(/"/g, "&quot;")}" hidden></label>
+           </div>`
+        ).join("");
+      }
+    }
+
+    function loadXmlText(xmlText) {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(xmlText, "text/xml");
+      const err = xmlDoc.querySelector("parsererror");
+      if (err) throw new Error("XML tidak valid: " + err.textContent.slice(0, 120));
+      const sceneEl = xmlDoc.querySelector("scene");
+      if (!sceneEl) throw new Error("Tag <scene> tidak ditemukan.");
+      setPlaying(false);
+      embedCache.clear();
+      photoImages = {};
+      docModel = parseScene(sceneEl);
+      curMs = 0;
+      buildUIForModel(docModel);
+      drawCurrent();
+      window.__ready = true;
+      return docModel;
+    }
+
+    function exportQaSheet(cols = 4, rows = 3) {
+      if (!docModel) return;
+      const count = cols * rows;
+      const tw = 360, th = Math.round((tw * docModel.height) / docModel.width);
+      const sheet = document.createElement("canvas");
+      sheet.width = tw * cols; sheet.height = (th + 22) * rows;
+      const sc = sheet.getContext("2d");
+      sc.fillStyle = "#111827";
+      sc.fillRect(0, 0, sheet.width, sheet.height);
+      const tmp = document.createElement("canvas");
+      tmp.width = docModel.width; tmp.height = docModel.height;
+      const tc = tmp.getContext("2d");
+      for (let i = 0; i < count; i++) {
+        const ms = (i / Math.max(1, count - 1)) * docModel.totalTime;
+        renderScene(tc, docModel, ms);
+        const cx = (i % cols) * tw, cy = Math.floor(i / cols) * (th + 22);
+        sc.drawImage(tmp, cx, cy, tw, th);
+        sc.fillStyle = "#e5e7eb";
+        sc.font = "12px monospace";
+        sc.fillText(`t = ${(ms / 1000).toFixed(2)}s`, cx + 8, cy + th + 15);
+      }
+      const a = document.createElement("a");
+      a.href = sheet.toDataURL("image/png");
+      a.download = `${(docModel.title || "am_preview").replace(/[^a-z0-9]+/gi, "_")}_qa_sheet.png`;
+      a.click();
+    }
+
+    // Events
+    $("xmlFile").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      try { loadXmlText(await f.text()); } catch (err) { alert(err.message); }
+      e.target.value = "";
+    });
+    $("audioFile").addEventListener("change", (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      $("audioEl").src = URL.createObjectURL(f);
+    });
+    $("photoSlots").addEventListener("change", (e) => {
+      const inp = e.target; const slot = inp.dataset?.slot; const f = inp.files?.[0];
+      if (!slot || !f) return;
+      const img = new Image();
+      img.onload = () => { photoImages[slot] = img; drawCurrent(); };
+      img.src = URL.createObjectURL(f);
+    });
+    const dz = $("dropZone");
+    dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+    dz.addEventListener("drop", async (e) => {
+      e.preventDefault(); dz.classList.remove("drag");
+      const f = Array.from(e.dataTransfer?.files || []).find((x) => x.name.toLowerCase().endsWith(".xml"));
+      if (f) { try { loadXmlText(await f.text()); } catch (err) { alert(err.message); } }
+    });
+    $("btnPlay").addEventListener("click", () => setPlaying(!playing));
+    $("btnRestart").addEventListener("click", () => { curMs = 0; drawCurrent(); });
+    $("scrub").addEventListener("input", (e) => {
+      curMs = Number(e.target.value);
+      const aud = $("audioEl");
+      if (aud.src) aud.currentTime = curMs / 1000;
+      drawCurrent();
+    });
+    $("bmRow").addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-jump]"); if (!b) return;
+      curMs = Number(b.dataset.jump); drawCurrent();
+    });
+    $("btnSheet").addEventListener("click", () => exportQaSheet(4, 3));
+
+    // Hooks untuk headless render / AI QA contact sheet (render_qa_sheet.mjs)
+    window.__ready = false;
+    window.__loadXmlText = loadXmlText;
+    window.__renderAt = (ms) => { curMs = Math.max(0, Math.min(docModel.totalTime, ms)); drawCurrent(); };
+    window.__getDurationMs = () => docModel ? docModel.totalTime : 0;
+    if (new URLSearchParams(location.search).get("headless") === "1") {
+      document.body.classList.add("headless");
+    }
+  </script>
+</body>
+</html>

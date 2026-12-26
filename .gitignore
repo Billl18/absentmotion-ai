@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+scratch/
+output/*.xml
+output/*.absproj
+output/*.png
+!output/.gitkeep
